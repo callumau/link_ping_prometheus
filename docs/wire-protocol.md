@@ -46,9 +46,10 @@ The `-hmac-coverage=header` escape hatch covers the 24-byte header only, and its
 wire output is byte-identical to v0.7.0.
 
 The server accepts BOTH coverages for payload frames whenever it has
-`-echo-secret`: it tries the header tag first, then full-frame, both
-constant-time. A bare 32-byte frame skips the second check, since the two
-coverages coincide byte-for-byte there.
+`-echo-secret`: it tries the full-frame tag first (the stronger coverage and
+the default deployment, so the common case costs one HMAC), then the header
+tag, both constant-time. A bare 32-byte frame skips the second check, since
+the two coverages coincide byte-for-byte there.
 
 Both coverages produce identical tags for zero-payload frames.
 

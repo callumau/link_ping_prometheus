@@ -34,6 +34,15 @@ func dfFrameFull(seq, ts uint64, size int, tag []byte) []byte {
 	return buildFrame(PayloadSize, seq, ts, size-PayloadSize, tag)
 }
 
+// macFor is the verifier readEcho expects for a given -echo-secret: nil for a
+// secret-less sweep, exactly what sweepOnce builds and reuses per probe.
+func macFor(secret string) *probeMACer {
+	if secret == "" {
+		return nil
+	}
+	return newProbeMACer(secret)
+}
+
 // TestReadEcho_SkipsForeignAndOtherSizedDatagrams pins the matching rule that
 // the DF sweep relies on: one socket serves the whole sweep, and a late echo of
 // a LARGER size must not be consumed as this probe's answer (the old
@@ -109,7 +118,7 @@ func TestReadEcho_SkipsForeignAndOtherSizedDatagrams(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			conn := &scriptedReadConn{frames: tc.frames}
 			buf := make([]byte, MaxDatagramSize)
-			err := readEcho(context.Background(), conn, buf, wantSize, []uint64{wantSeq}, sent, secret, HMACHeaderCoverage, deadline)
+			err := readEcho(context.Background(), conn, buf, wantSize, []uint64{wantSeq}, sent, macFor(secret), HMACHeaderCoverage, deadline)
 			if tc.wantErr {
 				if err == nil {
 					t.Fatal("expected the probe to be lost, readEcho accepted a datagram that was not ours")
@@ -125,7 +134,7 @@ func TestReadEcho_SkipsForeignAndOtherSizedDatagrams(t *testing.T) {
 	// Any sequence sent for this size is accepted, so an echo of attempt 1
 	// arriving during attempt 2 still proves survival (the retry contract).
 	conn := &scriptedReadConn{frames: [][]byte{dfFrameFull(41, wantTS, wantSize, nil)}}
-	if err := readEcho(context.Background(), conn, make([]byte, MaxDatagramSize), wantSize, []uint64{41, 42}, sent, secret, HMACHeaderCoverage, deadline); err != nil {
+	if err := readEcho(context.Background(), conn, make([]byte, MaxDatagramSize), wantSize, []uint64{41, 42}, sent, macFor(secret), HMACHeaderCoverage, deadline); err != nil {
 		t.Errorf("an echo of either attempt's sequence must be accepted, got %v", err)
 	}
 }
@@ -191,7 +200,7 @@ func TestReadEcho_VerifiesHMACTag(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			conn := &scriptedReadConn{frames: tc.frames}
 			buf := make([]byte, MaxDatagramSize)
-			err := readEcho(context.Background(), conn, buf, wantSize, []uint64{wantSeq}, sent, secret, HMACHeaderCoverage, deadline)
+			err := readEcho(context.Background(), conn, buf, wantSize, []uint64{wantSeq}, sent, macFor(secret), HMACHeaderCoverage, deadline)
 			if tc.wantErr {
 				if err == nil {
 					t.Fatal("expected the probe to be lost, readEcho accepted a frame that was not ours")
@@ -210,7 +219,7 @@ func TestReadEcho_VerifiesHMACTag(t *testing.T) {
 	both := map[uint64]uint64{41: s1TS, 42: s2TS}
 	tag1 := headerTag(secret, 41, s1TS)
 	conn2 := &scriptedReadConn{frames: [][]byte{dfFrameFull(41, s1TS, wantSize, tag1[:])}}
-	if err := readEcho(context.Background(), conn2, make([]byte, MaxDatagramSize), wantSize, []uint64{41, 42}, both, secret, HMACHeaderCoverage, deadline); err != nil {
+	if err := readEcho(context.Background(), conn2, make([]byte, MaxDatagramSize), wantSize, []uint64{41, 42}, both, macFor(secret), HMACHeaderCoverage, deadline); err != nil {
 		t.Errorf("an echo of either attempt's (seq, ts) pair must be accepted, got %v", err)
 	}
 }
@@ -268,7 +277,7 @@ func TestReadEcho_VerifiesHMACFullFrameTag(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			conn := &scriptedReadConn{frames: tc.frames}
 			buf := make([]byte, MaxDatagramSize)
-			err := readEcho(context.Background(), conn, buf, wantSize, []uint64{wantSeq}, sent, secret, HMACFullFrameCoverage, deadline)
+			err := readEcho(context.Background(), conn, buf, wantSize, []uint64{wantSeq}, sent, macFor(secret), HMACFullFrameCoverage, deadline)
 			if tc.wantErr {
 				if err == nil {
 					t.Fatal("expected the probe to be lost, readEcho accepted a tampered frame")
@@ -315,7 +324,7 @@ func TestReadEchoCancellationBoundedByDatagramStream(t *testing.T) {
 		// Artificially far-future deadline: pre-fix, the foreign stream
 		// kept re-arming forever and cancellation was unbounded.
 		deadline := time.Now().Add(time.Hour)
-		done <- readEcho(ctx, conn, make([]byte, MaxDatagramSize), 1400, []uint64{7, 8, 9}, map[uint64]uint64{7: 1, 8: 2, 9: 3}, "", HMACHeaderCoverage, deadline)
+		done <- readEcho(ctx, conn, make([]byte, MaxDatagramSize), 1400, []uint64{7, 8, 9}, map[uint64]uint64{7: 1, 8: 2, 9: 3}, nil, HMACHeaderCoverage, deadline)
 	}()
 
 	// Let the skipping loop enter, then cancel while foreign datagrams

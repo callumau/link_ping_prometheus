@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"sync"
 	"time"
 )
 
@@ -15,9 +16,11 @@ import (
 // path does not survive N. Results feed link_path_mtu_bytes and /status.
 // DF probes that vanish are counted in link_mtu_probes_lost_total —
 // deliberately OUTSIDE the main sent/rtt/timed_out/corrupted balance so
-// MTU probing never pollutes the loss ratio. Each sweep opens its own DF
-// socket so the main probe socket's fragmentation behavior is untouched.
-// Echoes are held to the same identity checks as the main reader's
+// MTU probing never pollutes the loss ratio. The sweep uses its OWN DF-set
+// socket so the main probe socket's fragmentation behavior is untouched; it
+// is kept alive across sweeps (dialed lazily, retired only when a sweep
+// fails) so an idle 5m-sweep does not pay an fd + watcher goroutine per
+// tick. Echoes are held to the same identity checks as the main reader's
 // responses (see readEcho): echoed sequence, echoed timestamp byte-equality,
 // and the echoed HMAC tag when -echo-secret is set — the sweep socket is a
 // connected socket on the same public frame layout, so an echo that the
@@ -36,53 +39,87 @@ func runMTUSweep(ctx context.Context, t Target, cfg Config, m targetMetrics, sta
 	headerSize := probeHeaderSize(cfg.EchoSecret)
 	var warnedDF bool
 	var warnedDSCP bool
+	// swConn is the sweep's persistent DF socket. connMu exists only so the
+	// cancellation watcher below can close it from its own goroutine.
+	var (
+		connMu sync.Mutex
+		swConn net.Conn
+	)
+	// retire closes and forgets the current socket, so the next sweep dials
+	// afresh. Idempotent: the watcher and the loop can both call it.
+	retire := func() {
+		connMu.Lock()
+		c := swConn
+		swConn = nil
+		connMu.Unlock()
+		if c != nil {
+			_ = c.Close()
+		}
+	}
+	// ONE cancellation watcher for the whole sweep lifetime (instead of one
+	// per sweep): closing the current socket is what unblocks an in-flight
+	// DF send or read immediately, so probeTarget's tracked join stays
+	// inside stragglerStopTimeout.
+	watchDone := make(chan struct{})
+	defer func() {
+		close(watchDone)
+		retire()
+	}()
+	go func() {
+		select {
+		case <-ctx.Done():
+			retire()
+		case <-watchDone:
+		}
+	}()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-timer.C:
 		}
-		conn, err := dialUDP(ctx, "udp", t.Address)
-		if err != nil {
-			// Transient dial failure: the main loop governs link_up; just wait for next tick.
-			stopDrain(timer)
-			timer.Reset(cfg.MTUSweep)
-			continue
-		}
-		if err := setDontFragment(conn); err != nil {
-			conn.Close()
-			if !warnedDF {
-				warnedDF = true
-				logger.Warn("MTU sweep disabled: cannot set DF on this platform", "err", err)
+		connMu.Lock()
+		conn := swConn
+		connMu.Unlock()
+		if conn == nil {
+			c, err := dialUDP(ctx, "udp", t.Address)
+			if err != nil {
+				// Transient dial failure: the main loop governs link_up; just wait for next tick.
+				stopDrain(timer)
+				timer.Reset(cfg.MTUSweep)
+				continue
 			}
-			return
-		}
-		// Mark the sweep socket like the main probes: -dscp exists so QoS-managed
-		// networks treat probes as the traffic class they emulate, and on a policed
-		// path an unmarked DF probe can be shaped or dropped differently from the
-		// marked main probes — the sweep would then report a smaller MTU than the
-		// path actually provides. Best effort, warned once.
-		if cfg.DSCP > 0 {
-			if err := setDSCP(conn, cfg.DSCP, conn.RemoteAddr()); err != nil {
-				if !warnedDSCP {
-					warnedDSCP = true
-					logger.Warn("MTU sweep probes cannot be DSCP-marked; sweep continues unmarked", "dscp", cfg.DSCP, "err", err)
+			if ctx.Err() != nil {
+				c.Close()
+				return
+			}
+			if err := setDontFragment(c); err != nil {
+				c.Close()
+				if !warnedDF {
+					warnedDF = true
+					logger.Warn("MTU sweep disabled: cannot set DF on this platform", "err", err)
+				}
+				return
+			}
+			// Mark the sweep socket like the main probes: -dscp exists so QoS-managed
+			// networks treat probes as the traffic class they emulate, and on a policed
+			// path an unmarked DF probe can be shaped or dropped differently from the
+			// marked main probes — the sweep would then report a smaller MTU than the
+			// path actually provides. Best effort, warned once.
+			if cfg.DSCP > 0 {
+				if err := setDSCP(c, cfg.DSCP, c.RemoteAddr()); err != nil {
+					if !warnedDSCP {
+						warnedDSCP = true
+						logger.Warn("MTU sweep probes cannot be DSCP-marked; sweep continues unmarked", "dscp", cfg.DSCP, "err", err)
+					}
 				}
 			}
+			connMu.Lock()
+			swConn = c
+			connMu.Unlock()
+			conn = c
 		}
-		// Interrupt a blocked DF send on ctx cancellation so probeTarget's tracked
-		// join stays inside stragglerStopTimeout.
-		sweepDone := make(chan struct{})
-		go func(c net.Conn) {
-			select {
-			case <-ctx.Done():
-				c.Close()
-			case <-sweepDone:
-			}
-		}(conn)
 		largest, ok := sweepOnce(ctx, conn, cfg, m, state)
-		close(sweepDone)
-		conn.Close()
 		if ok {
 			// Report the full probe frame size (header + payload);
 			// add 28 elsewhere for IP/UDP overhead when comparing to
@@ -90,6 +127,15 @@ func runMTUSweep(ctx context.Context, t Target, cfg Config, m targetMetrics, sta
 			frame := int64(headerSize + largest)
 			m.pathMTU.Set(float64(frame))
 			state.pathMTU.Store(frame)
+		}
+		// A failed sweep (link down, DF-blocked, or a socket that errored
+		// mid-sweep) retires the socket so the next tick re-dials; a healthy
+		// sweep keeps it. A cancelled sweep is retired by the watcher.
+		if !ok {
+			retire()
+		}
+		if ctx.Err() != nil {
+			return
 		}
 		stopDrain(timer)
 		timer.Reset(cfg.MTUSweep)
@@ -110,11 +156,11 @@ func mtuDeadline(cfg Config, state *probeLoopState) time.Duration {
 
 // readEcho waits until deadline for an echo of size bytes matching one of seqs
 // and its sent timestamp/HMAC tag. Foreign or other-size datagrams are skipped.
-func readEcho(ctx context.Context, conn net.Conn, buf []byte, size int, seqs []uint64, sent map[uint64]uint64, secret string, coverage HmacCoverage, deadline time.Time) error {
-	var verifyMac *probeMACer
-	if secret != "" {
-		verifyMac = newProbeMACer(secret)
-	}
+// mac is the sweep's ONE reusable verifier (nil when -echo-secret is unset):
+// building an hmac state per DF probe attempt allocated on every step of the
+// binary search. The state is safe here because send and read are sequential
+// on the sweep's single goroutine, and every digest/verify resets it.
+func readEcho(ctx context.Context, conn net.Conn, buf []byte, size int, seqs []uint64, sent map[uint64]uint64, mac *probeMACer, coverage HmacCoverage, deadline time.Time) error {
 	readErrs := 0
 	for {
 		// Slice the read deadline into mtuReadArm increments so cancellation
@@ -193,19 +239,19 @@ func readEcho(ctx context.Context, conn net.Conn, buf []byte, size int, seqs []u
 			// the probe stays lost at the absolute deadline.
 			continue
 		}
-		if secret != "" {
+		if mac != nil {
 			// Verify under the coverage the sweep SENT with — exactly one,
 			// never either. Accepting the other coverage would let a frame
 			// tagged for a different deployment satisfy this probe, and it
 			// contradicts the main reader, which has no fallback. buf[24:32]
-			// is in bounds here: secret set means size >= PayloadSizeWithHMAC
+			// is in bounds here: a MACer means size >= PayloadSizeWithHMAC
 			// and the size gate above matched n == size.
 			payload := size - PayloadSizeWithHMAC
 			var ok bool
 			if tagsPayload(coverage, payload) {
-				ok = verifyMac.verifyFullFrame(buf[:n])
+				ok = mac.verifyFullFrame(buf[:n])
 			} else {
-				ok = verifyMac.verifyHeader(got, wantSent, buf[24:32])
+				ok = mac.verifyHeader(got, wantSent, buf[24:32])
 			}
 			if !ok {
 				continue // wrong tag: not an echo the prober sent
@@ -297,7 +343,7 @@ func sweepOnce(ctx context.Context, conn net.Conn, cfg Config, m targetMetrics, 
 	// sent for this payload keeps the retry semantics: an echo of the first
 	// attempt arriving during the retry still proves survival.
 	waitEcho := func(payload int, seqs ...uint64) bool {
-		if err := readEcho(ctx, conn, buf, headerSize+payload, seqs, sent, cfg.EchoSecret, cfg.HmacCoverage, time.Now().Add(deadline)); err != nil {
+		if err := readEcho(ctx, conn, buf, headerSize+payload, seqs, sent, mac, cfg.HmacCoverage, time.Now().Add(deadline)); err != nil {
 			// A cancelled read is not a lost probe: readEcho deliberately
 			// returns ctx.Err() so the sweep winds down promptly on
 			// reload/shutdown, and counting it here would fabricate a loss

@@ -52,12 +52,22 @@ func TestBuildProbeFrame_WireLayout(t *testing.T) {
 			}
 			if tc.payload > 0 {
 				want := make([]byte, tc.payload)
+				// Mirrors fillPayload's 8-byte block loop (one xorshift
+				// advance per block, little-endian store, trailing bytes
+				// from the final x) so the pattern spec is checked against
+				// an independent implementation.
 				x := seq*0x9E3779B97F4A7C15 ^ ts
-				for i := range want {
+				for i := 0; i < len(want); i += 8 {
 					x ^= x << 13
 					x ^= x >> 7
 					x ^= x << 17
-					want[i] = byte(x >> 24)
+					if i+8 <= len(want) {
+						binary.LittleEndian.PutUint64(want[i:], x)
+						continue
+					}
+					for k := 0; i+k < len(want); k++ {
+						want[i+k] = byte(x >> (8 * k))
+					}
 				}
 				if !bytes.Equal(buf[headerSize:], want) {
 					t.Fatalf("payload must start at offset %d (the header boundary): got %x, want %x",

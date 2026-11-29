@@ -387,34 +387,13 @@ func (s *supervisor) start(tg Target) {
 	}()
 }
 
-// stop cancels a target's loop and joins it with a bound. It returns
-// false when the join timed out (the loop may still be writing that
-// target's series). purge additionally withdraws every metric series so
-// a REMOVED target stops being exported — see deleteTargetSeries.
-func (s *supervisor) stop(name string, purge bool) bool {
-	r, ok := s.live[name]
-	if !ok {
-		return true
-	}
-	delete(s.live, name)
-	r.cancel()
-	// Bounded join: probeTarget exits promptly on cancel (its own
-	// retry waits are at most 1s). A slow exit must not block a reload,
-	// and a process shutdown (ctx.Done) must not wait sequentially per
-	// target.
-	select {
-	case <-r.done:
-		if purge {
-			deleteTargetSeries(s.cfg.Source, r.tg)
-			s.cfg.Status.Remove(name)
-		}
-		return true
-	case <-s.ctx.Done():
-		return false
-	case <-time.After(stragglerStopTimeout):
-		slog.Warn("Removed target probe loop did not stop in time", "target", name, "timeout", stragglerStopTimeout)
-		return false
-	}
+// stopping is one target this apply() is taking down: a removed target
+// (keep=false) or a changed one (keep=true, want carries the new spec).
+type stopping struct {
+	name string
+	r    runningTarget
+	keep bool
+	want Target
 }
 
 // apply swaps the running set to match targets: removed targets stop and
@@ -423,6 +402,11 @@ func (s *supervisor) stop(name string, purge bool) bool {
 // must not keep exporting a frozen link_up; an interval/timeout change keeps
 // them, still the same endpoint), new targets start fresh. targets must
 // already be validated (LoadTargets and Config.Validate both do).
+//
+// Every target that has to go is cancelled UP FRONT and then joined under a
+// SINGLE stragglerStopTimeout budget (the drainLive shape): probeTarget exits
+// promptly on cancel, so the joins overlap, and a reload that replaces N
+// targets pays one timeout instead of N sequential ones.
 func (s *supervisor) apply(targets []Target) {
 	if s.ctx.Err() != nil {
 		return
@@ -432,49 +416,44 @@ func (s *supervisor) apply(targets []Target) {
 	for _, tg := range targets {
 		want[tg.Name] = tg
 	}
+
+	// Phase 1: decide and cancel. No join yet, so every loop winds down at
+	// the same instant.
+	var stops []stopping
 	for name, r := range s.live {
-		if s.ctx.Err() != nil {
-			return
-		}
 		w, ok := want[name]
 		if ok && w.Address == r.tg.Address && w.Interval == r.tg.Interval && w.Timeout == r.tg.Timeout {
 			continue
 		}
-		// !ok means the target was removed from the file: purge it.
-		if !s.stop(name, !ok) {
-			if s.ctx.Err() != nil {
-				return
-			}
-			// The old loop did not join: it may still be alive on the same
-			// series, so a replacement must NOT be started for this name
-			// (two loops writing one target double-count sent and break the
-			// loss ratio). Record it as a straggler and hand the purge to a
-			// goroutine that waits for the loop to exit — the timeout path
-			// itself must not block a reload forever. purgeSeries mirrors
-			// the clean path: withdraw the old series on a removal or an
-			// address change, but keep it for an interval/timeout change
-			// (still one endpoint, counters must stay continuous).
-			slog.Error("Probe loop did not stop in time; leaving target stopped", "target", name)
-			ProberInternalErrors.WithLabelValues(s.cfg.Source, r.tg.Name, r.tg.Address, "stop_timeout").Inc()
-			s.markStraggler(name, r)
+		delete(s.live, name)
+		r.cancel()
+		stops = append(stops, stopping{name: name, r: r, keep: ok, want: w})
+	}
+
+	// Phase 2: join them all under one shared budget.
+	s.joinStopped(stops)
+
+	// Phase 3: restart the changed targets that joined cleanly.
+	for _, st := range stops {
+		if !st.keep || s.isStraggler(st.name) {
 			continue
 		}
-		if ok {
-			// Same name but a different address is a DIFFERENT endpoint:
-			// withdraw the old address's series, or a retired IP keeps
-			// exporting its last link_up=1 for the life of the process (the
-			// same frozen-green bug the removal purge fixes). An
-			// interval/timeout change keeps the series: still one endpoint,
-			// so its counters must stay continuous. Mark only the keep case
-			// as a kept-series restart — a withdrawn series makes the old
-			// exit accounting invisible, so no marker is needed there.
-			if r.tg.Address != w.Address {
-				deleteTargetSeries(s.cfg.Source, r.tg)
-				s.cfg.Status.Remove(name)
-			}
-			SeedMetrics(s.cfg.Source, []Target{w})
-			s.start(w)
+		if s.ctx.Err() != nil {
+			return
 		}
+		// Same name but a different address is a DIFFERENT endpoint: withdraw
+		// the old address's series, or a retired IP keeps exporting its last
+		// link_up=1 for the life of the process (the same frozen-green bug the
+		// removal purge fixes). An interval/timeout change keeps the series:
+		// still one endpoint, so its counters must stay continuous. Mark only
+		// the keep case as a kept-series restart — a withdrawn series makes
+		// the old exit accounting invisible, so no marker is needed there.
+		if st.r.tg.Address != st.want.Address {
+			deleteTargetSeries(s.cfg.Source, st.r.tg)
+			s.cfg.Status.Remove(st.name)
+		}
+		SeedMetrics(s.cfg.Source, []Target{st.want})
+		s.start(st.want)
 	}
 	for _, tg := range targets {
 		if s.isStraggler(tg.Name) {
@@ -489,6 +468,58 @@ func (s *supervisor) apply(targets []Target) {
 			SeedMetrics(s.cfg.Source, []Target{tg})
 			s.start(tg)
 		}
+	}
+}
+
+// joinStopped waits for every target apply() cancelled, all under ONE shared
+// stragglerStopTimeout budget (the drainLive shape) rather than one timeout
+// per target. A loop that misses it may still be alive and still writing that
+// target's series, so a replacement must NOT be started for its name (two
+// loops writing one target double-count sent and break the loss ratio): it is
+// recorded as a straggler, and the purge is handed to a goroutine that waits
+// for the loop to exit — the timeout path itself must not block a reload
+// forever. The purge mirrors the clean path: withdraw the old series on a
+// removal or an address change, but keep it for an interval/timeout change
+// (still one endpoint, counters must stay continuous).
+func (s *supervisor) joinStopped(stops []stopping) {
+	if len(stops) == 0 {
+		return
+	}
+	budget := time.NewTimer(stragglerStopTimeout)
+	defer budget.Stop()
+	expired := false
+	for _, st := range stops {
+		joined := false
+		if !expired {
+			select {
+			case <-st.r.done:
+				joined = true
+			case <-s.ctx.Done():
+				return
+			case <-budget.C:
+				expired = true
+			}
+		}
+		if !joined {
+			// Prefer a real exit over the budget: a loop that finished at the
+			// instant the timer fired (or while an earlier target was joined) is
+			// not a straggler and must not be logged or counted as one.
+			select {
+			case <-st.r.done:
+				joined = true
+			default:
+			}
+		}
+		if joined {
+			if !st.keep {
+				deleteTargetSeries(s.cfg.Source, st.r.tg)
+				s.cfg.Status.Remove(st.name)
+			}
+			continue
+		}
+		slog.Error("Probe loop did not stop in time; leaving target stopped", "target", st.name)
+		ProberInternalErrors.WithLabelValues(s.cfg.Source, st.r.tg.Name, st.r.tg.Address, "stop_timeout").Inc()
+		s.markStraggler(st.name, st.r)
 	}
 }
 

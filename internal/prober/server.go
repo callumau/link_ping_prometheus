@@ -250,10 +250,12 @@ func (r *rateLimiter) resetLocked(now time.Time) {
 // validation: bounding total loop work — crypto included — by
 // MaxPktsGlobal is what stops an allowlisted-but-spoofed flood from
 // buying HMAC-SHA256 CPU on a latency-measuring box.
-func (r *rateLimiter) chargeGlobal() string {
+// now is the caller's single time.Now() for the packet, so one datagram
+// reads the clock once instead of once per limiter/validation step.
+func (r *rateLimiter) chargeGlobal(now time.Time) string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.resetLocked(time.Now())
+	r.resetLocked(now)
 	if r.global >= r.globalCap {
 		return "rate_global"
 	}
@@ -266,10 +268,10 @@ func (r *rateLimiter) chargeGlobal() string {
 // (or, with no secret, passed the size/magic checks): junk from a
 // spoofed source inside an allowed CIDR must not spend a real client's
 // budget and read as 100% loss for that client.
-func (r *rateLimiter) chargeIP(ip netip.Addr) string {
+func (r *rateLimiter) chargeIP(now time.Time, ip netip.Addr) string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.resetLocked(time.Now())
+	r.resetLocked(now)
 	if r.perIP[ip] >= r.perIPCap {
 		return "rate_ip"
 	}
@@ -494,10 +496,12 @@ func (c *dynClientCache) sweepExpired(now time.Time) {
 	}
 }
 
-func (c *dynClientCache) resolve(ip netip.Addr) (clientHandles, bool) {
+// resolve returns the metric handles for ip, creating them on first sight.
+// now is the caller's single time.Now() for the packet: lastSeen freshness
+// and the sweep gate both key off it rather than reading the clock again.
+func (c *dynClientCache) resolve(now time.Time, ip netip.Addr) (clientHandles, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	now := time.Now()
 	// Sweep on every resolve, not only under MaxClientSeries pressure:
 	// below the cap an expired client's series would otherwise be
 	// exported forever at its last value (a frozen link_server_clock_skew
@@ -699,13 +703,17 @@ func (s *udpServer) handlePacket(buf []byte, n int, raddr net.Addr) {
 		s.drops.allowlist.Inc()
 		return
 	}
+	// One clock read per datagram: the rate limiter windows, the replay
+	// window and the dynamic-client cache all key off this instant, so a
+	// packet costs a single time.Now() instead of one per stage.
+	now := time.Now()
 	// Deliberate invariant: the global budget is charged pre-validation
 	// so total work in this loop, HMAC-SHA256 included, is bounded by
 	// MaxPktsGlobal; the per-IP budget is charged post-validation so
 	// only frames that actually authenticate can spend a legit
 	// client's allowance (spoofed junk inside an allowed CIDR must not
 	// fake 100% loss for that client).
-	if reason := s.rl.chargeGlobal(); reason != "" {
+	if reason := s.rl.chargeGlobal(now); reason != "" {
 		s.drops.rateGlobal.Inc()
 		return
 	}
@@ -730,19 +738,22 @@ func (s *udpServer) handlePacket(buf []byte, n int, raddr net.Addr) {
 	if s.echoSecret != "" {
 		seq := binary.LittleEndian.Uint64(buf[8:16])
 		ts := binary.LittleEndian.Uint64(buf[16:24])
-		// Accept either header-only (v0.7) or full-frame (v0.8+) tags on payload frames.
-		if !macAny(s.curMAC, s.oldMAC, seq, ts, buf[24:32]) {
-			if n == s.expectedSize || !fullFrameAny(s.curMAC, s.oldMAC, buf[:n]) {
-				s.drops.hmac.Inc()
-				return
-			}
+		// Accept either full-frame (v0.8+) or header-only (v0.7) tags on payload
+		// frames, full-frame FIRST: it is the stronger coverage and the default
+		// deployment, so the common case costs one HMAC instead of two. A bare
+		// header-sized frame skips the fallback — the two coverages coincide
+		// byte-for-byte there (TestHMACCoverageZeroPayloadEquivalence).
+		ok := n > s.expectedSize && fullFrameAny(s.curMAC, s.oldMAC, buf[:n])
+		if !ok && !macAny(s.curMAC, s.oldMAC, seq, ts, buf[24:32]) {
+			s.drops.hmac.Inc()
+			return
 		}
-		skew = time.Since(time.Unix(0, int64(ts)))
+		skew = now.Sub(time.Unix(0, int64(ts)))
 		if skewReplayed(skew) {
 			s.drops.replay.Inc()
-			if s.lastReplayLog.IsZero() || time.Since(s.lastReplayLog) >= time.Minute {
+			if s.lastReplayLog.IsZero() || now.Sub(s.lastReplayLog) >= time.Minute {
 				slog.Warn("replayed or stale probe timestamp rejected (check NTP/clock sync)", "addr", na.String(), "skew", skew, "window", maxReplayWindow)
-				s.lastReplayLog = time.Now()
+				s.lastReplayLog = now
 			}
 			return
 		}
@@ -759,7 +770,7 @@ func (s *udpServer) handlePacket(buf []byte, n int, raddr net.Addr) {
 	}
 	// Per-IP budget is charged here, after authentication (or, with no
 	// secret, after size/magic) and after the dup guard.
-	if reason := s.rl.chargeIP(na); reason != "" {
+	if reason := s.rl.chargeIP(now, na); reason != "" {
 		s.drops.rateIP.Inc()
 		return
 	}
@@ -768,7 +779,7 @@ func (s *udpServer) handlePacket(buf []byte, n int, raddr net.Addr) {
 	// the capped dynamic map.
 	h, pre := s.handles[na]
 	if !pre {
-		res, resOK := s.dyn.resolve(na)
+		res, resOK := s.dyn.resolve(now, na)
 		if !resOK {
 			s.drops.clientOverflow.Inc()
 			return

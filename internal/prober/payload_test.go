@@ -12,16 +12,23 @@ import (
 )
 
 // payloadPattern regenerates the deterministic payload pattern
-// independently of the code under test (mirrors the xorshift64* in
-// prober.fillPayload) so corruption detection is validated against its
-// own spec.
-func payloadPattern(buf []byte, seq, ts uint64) {
+// independently of the code under test (mirrors the xorshift64* block loop
+// in prober.fillPayload: one advance per 8 output bytes, little-endian
+// stores, trailing bytes taken from the final x) so corruption detection is
+// validated against its own spec.
+func payloadPattern(dst []byte, seq, ts uint64) {
 	x := seq*0x9E3779B97F4A7C15 ^ ts
-	for i := range buf {
+	for i := 0; i < len(dst); i += 8 {
 		x ^= x << 13
 		x ^= x >> 7
 		x ^= x << 17
-		buf[i] = byte(x >> 24)
+		if i+8 <= len(dst) {
+			binary.LittleEndian.PutUint64(dst[i:], x)
+			continue
+		}
+		for k := 0; i+k < len(dst); k++ {
+			dst[i+k] = byte(x >> (8 * k))
+		}
 	}
 }
 

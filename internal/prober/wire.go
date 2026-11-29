@@ -64,14 +64,26 @@ func probeHeaderSize(echoSecret string) int {
 // in-flight corruption (or reflection of a wrong frame) surfaces as a
 // corrupted frame — counted separately from loss — instead of as a
 // valid-but-wrong RTT sample.
-func fillPayload(buf []byte, seq, ts uint64) {
-	// xorshift64* keyed by seq/ts: cheap, deterministic, well spread.
+func fillPayload(dst []byte, seq, ts uint64) {
+	// xorshift64* keyed by seq/ts: cheap, deterministic, well spread. One
+	// state advance per 8 output bytes (not per byte) and a single
+	// LittleEndian store per block: this is a per-probe hot path over up to
+	// MaxPayloadBytes, so the loop is written for the compiler to turn into
+	// 8x fewer shift/xor rounds plus one 64-bit store. A trailing block
+	// shorter than 8 bytes takes its low bytes from the final x
+	// (little-endian order, so the pattern is a prefix-consistent stream).
 	x := seq*0x9E3779B97F4A7C15 ^ ts
-	for i := range buf {
+	for i := 0; i < len(dst); i += 8 {
 		x ^= x << 13
 		x ^= x >> 7
 		x ^= x << 17
-		buf[i] = byte(x >> 24)
+		if i+8 <= len(dst) {
+			binary.LittleEndian.PutUint64(dst[i:], x)
+			continue
+		}
+		for k := 0; i+k < len(dst); k++ {
+			dst[i+k] = byte(x >> (8 * k))
+		}
 	}
 }
 
