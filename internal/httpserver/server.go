@@ -224,18 +224,44 @@ func warnUnauthenticatedMetricsBind(addr net.Addr, user string) {
 		"fix", "bind 127.0.0.1, or set -metrics-user/-metrics-pass with -metrics-tls-cert/-metrics-tls-key (or -metrics-allow-insecure to accept plaintext auth)")
 }
 
-// Start binds addr, wires the metrics/status/probe handlers
+// Config holds everything Start needs to bind the metrics listener. A struct
+// rather than eight positional parameters: the arguments are strings that are
+// easy to transpose (the listen address, the auth pair and the TLS pair), and
+// a mis-ordered call would bind a port with credentials nobody configured.
+// Values are captured here, not read from flags, because the serve goroutine
+// may outlive flag mutation by tests or shutdown code.
+type Config struct {
+	// Addr is the metrics listen address ("127.0.0.1:2112" by default).
+	Addr string
+	// User/Pass are the /metrics and /status Basic-auth credentials. An
+	// empty User disables auth.
+	User string
+	Pass string
+	// Cert/Key are the TLS pair served on the metrics listener. An empty
+	// Cert serves plaintext.
+	Cert string
+	Key  string
+	// Status is the live per-target registry behind /status and /readyz.
+	Status *prober.StatusRegistry
+	// Gzip enables /metrics response compression (off by default: see
+	// metricsHandlerFor).
+	Gzip bool
+	// Mode is the run mode ("server", "client", "both"): server-only mode
+	// has no targets, so /readyz is 200 by definition.
+	Mode string
+}
+
+// Start binds cfg.Addr, wires the metrics/status/probe handlers
 // and starts serving in a goroutine. It returns the server plus a channel
 // closed when serving stops; the listener is bound here rather than
 // lazily so a bind failure reaches the caller as an error and aborts
-// startup. String arguments are captured values, not flag reads: the
-// serve goroutine may outlive flag mutation by tests or shutdown code.
-func Start(addr, user, pass, cert, key string, statusReg *prober.StatusRegistry, gzip bool, mode string) (*http.Server, <-chan struct{}, error) {
+// startup.
+func Start(cfg Config) (*http.Server, <-chan struct{}, error) {
 	// Resolve the TLS pair BEFORE binding: a cert that cannot be loaded must
 	// abort startup without leaving a bound port behind it.
 	var tlsCfg *tls.Config
-	if cert != "" {
-		reloader, err := newMetricsCertReloader(cert, key)
+	if cfg.Cert != "" {
+		reloader, err := newMetricsCertReloader(cfg.Cert, cfg.Key)
 		if err != nil {
 			return nil, nil, fmt.Errorf("metrics TLS: %w", err)
 		}
@@ -244,13 +270,13 @@ func Start(addr, user, pass, cert, key string, statusReg *prober.StatusRegistry,
 		// validation: a pair that will not load aborts the bind attempt.
 		tlsCfg = &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: reloader.GetCertificate}
 	}
-	metricsLn, err := net.Listen("tcp", addr)
+	metricsLn, err := net.Listen("tcp", cfg.Addr)
 	if err != nil {
 		return nil, nil, fmt.Errorf("metrics server: %w", err)
 	}
-	warnUnauthenticatedMetricsBind(metricsLn.Addr(), user)
+	warnUnauthenticatedMetricsBind(metricsLn.Addr(), cfg.User)
 	mx := http.NewServeMux()
-	mx.Handle("/metrics", MetricsAuth(user, pass, metricsHandler(gzip)))
+	mx.Handle("/metrics", MetricsAuth(cfg.User, cfg.Pass, metricsHandler(cfg.Gzip)))
 	healthzHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
@@ -262,7 +288,7 @@ func Start(addr, user, pass, cert, key string, statusReg *prober.StatusRegistry,
 	// an alias of /healthz (it was): liveness means the process is running,
 	// readiness means it is actually probing.
 	mx.Handle("/healthz", healthzHandler)
-	mx.Handle("/readyz", readinessHandler(mode, statusReg))
+	mx.Handle("/readyz", readinessHandler(cfg.Mode, cfg.Status))
 	// /status exposes live per-target probe state (link_up, inflight,
 	// misses, RTO, socket age). Gated like /metrics: open only when no
 	// metrics auth is configured. Capped like /metrics too: the snapshot
@@ -270,7 +296,7 @@ func Start(addr, user, pass, cert, key string, statusReg *prober.StatusRegistry,
 	// potentially STW ReadMemStats, so a local burst loop must not pile
 	// those on top of each other. /healthz and /readyz stay uncapped —
 	// they are cheap booleans an orchestrator must always reach.
-	mx.Handle("/status", MetricsAuth(user, pass, limitConcurrent(maxConcurrentScrapes, statusReg.Handler())))
+	mx.Handle("/status", MetricsAuth(cfg.User, cfg.Pass, limitConcurrent(maxConcurrentScrapes, cfg.Status.Handler())))
 	metricsSrv := &http.Server{
 		Handler: mx,
 		// net/http reports its OWN failures (TLS handshake errors, accept
@@ -309,7 +335,7 @@ func Start(addr, user, pass, cert, key string, statusReg *prober.StatusRegistry,
 	metricsDone := make(chan struct{})
 	go func() {
 		defer close(metricsDone)
-		slog.Info("Starting metrics server", "addr", addr, "tls", cert != "", "auth", user != "")
+		slog.Info("Starting metrics server", "addr", cfg.Addr, "tls", cfg.Cert != "", "auth", cfg.User != "")
 		var serveErr error
 		if tlsCfg == nil {
 			serveErr = metricsSrv.Serve(metricsLn)

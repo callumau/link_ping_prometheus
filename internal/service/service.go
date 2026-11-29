@@ -370,7 +370,16 @@ func (p *Program) Run() error {
 	startMetrics := p.testServeMetrics
 	if startMetrics == nil {
 		startMetrics = func() (*http.Server, <-chan struct{}, error) {
-			return httpserver.Start(*config.Default.Metrics, user, pass, cert, key, statusReg, *config.Default.MetricsGzip, *config.Default.Mode)
+			return httpserver.Start(httpserver.Config{
+				Addr:   *config.Default.Metrics,
+				User:   user,
+				Pass:   pass,
+				Cert:   cert,
+				Key:    key,
+				Status: statusReg,
+				Gzip:   *config.Default.MetricsGzip,
+				Mode:   *config.Default.Mode,
+			})
 		}
 	}
 	metricsSrv, metricsDone, err := startMetrics()

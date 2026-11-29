@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -381,4 +382,59 @@ func TestWarnShadowedMetricsPass(t *testing.T) {
 	logs := captureLogs(t)
 	warnShadowedAndWeakenedConfig(StartupFlags{MetricsPass: "flag-pass"})
 	waitForLog(t, logs, "shadows the environment")
+}
+
+// TestSnapshotFlagsForTestCoversAllFields pins SnapshotFlagsForTest against
+// the Flags struct itself. A flag pointer the snapshot forgets to save leaks a
+// test-mutated value into every later test in the binary (the flag package's
+// "was set" bookkeeping cannot be undone, so the leak is invisible), and the
+// hand-written snapshot is exactly the place such a field goes missing.
+func TestSnapshotFlagsForTestCoversAllFields(t *testing.T) {
+	restore := SnapshotFlagsForTest()
+	// Deferred as well as called below: a failure must not leave every field
+	// mutated for the rest of the package's tests.
+	defer restore()
+
+	v := reflect.ValueOf(Default).Elem()
+	if v.Kind() != reflect.Struct || v.NumField() == 0 {
+		t.Fatalf("Default is %s with %d fields, want a populated *Flags", v.Kind(), v.NumField())
+	}
+
+	// Record every original, then scribble a different value into every
+	// field, so a field the snapshot does not save is observably wrong after
+	// the restore.
+	originals := make([]reflect.Value, v.NumField())
+	for i := range v.NumField() {
+		name := v.Type().Field(i).Name
+		f := v.Field(i)
+		if f.Kind() != reflect.Pointer || f.IsNil() {
+			t.Fatalf("Flags.%s: want a non-nil pointer, got %s (nil %v)", name, f.Kind(), f.IsNil())
+		}
+		p := f.Elem()
+		orig := reflect.New(p.Type()).Elem()
+		orig.Set(p)
+		originals[i] = orig
+
+		switch p.Kind() {
+		case reflect.String:
+			p.SetString(p.String() + "-mutated")
+		case reflect.Bool:
+			p.SetBool(!p.Bool())
+		case reflect.Int:
+			p.SetInt(p.Int() + 1)
+		case reflect.Int64: // time.Duration
+			p.SetInt(p.Int() + int64(time.Second))
+		default:
+			t.Fatalf("Flags.%s: unsupported kind %s; extend this test to mutate it", name, p.Kind())
+		}
+	}
+
+	restore()
+
+	for i := range v.NumField() {
+		name := v.Type().Field(i).Name
+		if got := v.Field(i).Elem().Interface(); got != originals[i].Interface() {
+			t.Errorf("Flags.%s = %v after restore, want %v: SnapshotFlagsForTest does not save this field", name, got, originals[i].Interface())
+		}
+	}
 }

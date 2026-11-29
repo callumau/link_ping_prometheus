@@ -1,167 +1,18 @@
 package prober
 
 import (
-	"bytes"
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"log/slog"
 	"math"
 	"net"
-	"os"
 	"sync/atomic"
 	"time"
-
-	"github.com/prometheus/client_golang/prometheus"
 )
 
-// targetMetrics holds pre-resolved Prometheus metric handles for one
-// target. Resolving each handle once avoids the label hash + map lookup
-// (and its mutex) on every probe event — the hottest path in the prober.
-// The handles stay valid for the lifetime of the probe loop.
-type targetMetrics struct {
-	sent      prometheus.Counter
-	sendErr   prometheus.Counter
-	throttled prometheus.Counter
-	corrupted prometheus.Counter
-	timedOut  prometheus.Counter
-	inflight  prometheus.Gauge
-	rtt       prometheus.Observer
-	jitter    prometheus.Gauge
-	linkUp    prometheus.Gauge
-	rto       prometheus.Gauge
-	srtt      prometheus.Gauge
-	// MTU sweep handles (separate counter namespace; see mtu.go).
-	mtuSent prometheus.Counter
-	mtuLost prometheus.Counter
-	pathMTU prometheus.Gauge
-	// Internal-error handles, pre-resolved with their reason so the failure
-	// paths do not pay a label lookup (and never race the vec mutex).
-	internalPanic      prometheus.Counter
-	internalReaderDead prometheus.Counter
-	internalDialRetry  prometheus.Counter
-	// name/addr label the /status snapshot; status receives it (nil-safe).
-	name   string
-	addr   string
-	status *StatusRegistry
-}
-
-// newTargetMetrics resolves (and thereby creates) the metric series for
-// a single target and returns direct handles to them.
-func newTargetMetrics(source string, t Target) targetMetrics {
-	return targetMetrics{
-		sent:               ProbesSent.WithLabelValues(source, t.Name, t.Address),
-		sendErr:            SendErrors.WithLabelValues(source, t.Name, t.Address),
-		throttled:          ProbesThrottled.WithLabelValues(source, t.Name, t.Address),
-		corrupted:          CorruptedProbes.WithLabelValues(source, t.Name, t.Address),
-		timedOut:           ProbesTimedOut.WithLabelValues(source, t.Name, t.Address),
-		inflight:           ProbesInflight.WithLabelValues(source, t.Name, t.Address),
-		rtt:                RTTSeconds.WithLabelValues(source, t.Name, t.Address),
-		jitter:             JitterSeconds.WithLabelValues(source, t.Name, t.Address),
-		linkUp:             LinkUp.WithLabelValues(source, t.Name, t.Address),
-		rto:                RTOEstimate.WithLabelValues(source, t.Name, t.Address),
-		srtt:               SRTTSeconds.WithLabelValues(source, t.Name, t.Address),
-		mtuSent:            MTUProbesSent.WithLabelValues(source, t.Name, t.Address),
-		mtuLost:            MTUProbesLost.WithLabelValues(source, t.Name, t.Address),
-		pathMTU:            PathMTUBytes.WithLabelValues(source, t.Name, t.Address),
-		internalPanic:      ProberInternalErrors.WithLabelValues(source, t.Name, t.Address, "panic"),
-		internalReaderDead: ProberInternalErrors.WithLabelValues(source, t.Name, t.Address, "reader_dead"),
-		internalDialRetry:  ProberInternalErrors.WithLabelValues(source, t.Name, t.Address, "dial_retry"),
-		name:               t.Name,
-		addr:               t.Address,
-	}
-}
-
-// emitTargetStatus writes the /status snapshot for one target. It is the
-// single definition of the snapshot shape, shared by the echo loop's
-// per-interval refresh and the link_up transitions that happen OUTSIDE that
-// refresh (persistent write failures, reader death, panic restart). Without
-// the out-of-band emissions /status reports link_up:true for up to a full
-// interval after the gauge already dropped to 0 — the frozen-green failure
-// mode, surfaced at /status instead of in Prometheus. Nil-safe: the
-// registry's Update is nil-receiver-safe.
-func emitTargetStatus(m targetMetrics, state *probeLoopState, stats *AdaptiveStats, rto time.Duration, sendFailures, pending int) {
-	// SocketAge is meaningless before the first dial (zero time.Time) and
-	// LastEchoAge is -1 until the first matched echo.
-	socketAge := 0.0
-	if !state.socketStart.IsZero() {
-		socketAge = time.Since(state.socketStart).Seconds()
-	}
-	lastEchoAge := -1.0
-	if !state.lastEcho.IsZero() {
-		lastEchoAge = time.Since(state.lastEcho).Seconds()
-	}
-	m.status.Update(TargetStatus{
-		Name:               m.name,
-		Address:            m.addr,
-		LinkUp:             state.linkUp,
-		SendFailures:       sendFailures,
-		Pending:            pending,
-		ConsecutiveMisses:  state.consecutiveMisses,
-		RTOSeconds:         rto.Seconds(),
-		JitterSeconds:      state.jitter,
-		SRTTSeconds:        stats.SRTT().Seconds(),
-		LastSeq:            state.seq,
-		SocketAgeSeconds:   socketAge,
-		PathMTUBytes:       int(state.pathMTU.Load()),
-		LastEchoAgeSeconds: lastEchoAge,
-	})
-}
-
-// deleteTargetSeries withdraws every client-side series for a target that
-// was REMOVED from the targets file. Registration in a Prometheus vec is
-// permanent: staleness only kicks in once a series DISAPPEARS from a
-// scrape, and a still-registered series keeps being exported at its last
-// value — a decommissioned target would export link_up=1 forever. Deleting
-// is the only way to actually withdraw it. A CHANGED target (same name,
-// new address/interval/timeout) keeps its series: it is still the same
-// monitored endpoint, so the counters must stay continuous.
-func deleteTargetSeries(source string, t Target) {
-	labels := prometheus.Labels{"source": source, "target": t.Name, "address": t.Address}
-	ProbesSent.DeletePartialMatch(labels)
-	SendErrors.DeletePartialMatch(labels)
-	ProbesThrottled.DeletePartialMatch(labels)
-	CorruptedProbes.DeletePartialMatch(labels)
-	ProberInternalErrors.DeletePartialMatch(labels)
-	ProbesTimedOut.DeletePartialMatch(labels)
-	ProbesInflight.DeletePartialMatch(labels)
-	RTTSeconds.DeletePartialMatch(labels)
-	JitterSeconds.DeletePartialMatch(labels)
-	LinkUp.DeletePartialMatch(labels)
-	RTOEstimate.DeletePartialMatch(labels)
-	SRTTSeconds.DeletePartialMatch(labels)
-	MTUProbesSent.DeletePartialMatch(labels)
-	MTUProbesLost.DeletePartialMatch(labels)
-	PathMTUBytes.DeletePartialMatch(labels)
-}
-
-// responseBufferCapacity computes respCh's buffer size for one probe
-// loop. A var-free function so tests can pin the sizing rule: the static
-// pair is clamped 100..maxPendingWindow, and -adaptive pins the channel
-// to maxPendingWindow because the applied RTO (floor max(200ms, 2*SRTT))
-// can legitimately hold the full window in flight.
-func responseBufferCapacity(cfg Config) int {
-	if cfg.Adaptive {
-		return maxPendingWindow
-	}
-	bufSize := 100
-	if cfg.BaseInterval > 0 {
-		n := int(cfg.BaseTimeout/cfg.BaseInterval) + 20
-		if n > bufSize {
-			bufSize = n
-		}
-		if bufSize > maxPendingWindow {
-			bufSize = maxPendingWindow
-		}
-	}
-	return bufSize
-}
-
-// sleepCtx sleeps d, returning false when ctx is cancelled first. Shared
-// by the three probeTarget retry pauses (dial failure, reader death,
-// panic restart), which were three copies of the same bounded timer
-// select.
+// sleepCtx sleeps d, returning false when ctx is cancelled first. Used by
+// retryProbeLoop's bounded re-dial pause and by the probe tick's schedule.
 func sleepCtx(ctx context.Context, d time.Duration) bool {
 	t := time.NewTimer(d)
 	defer t.Stop()
@@ -191,30 +42,32 @@ func stopDrain(t *time.Timer) {
 // worst failure mode for a monitor.
 const maxConsecutiveWriteFails = 3
 
-// maxConsecutiveReadFails bounds successive UNEXPECTED socket Read errors in
-// the reader goroutine. ICMP-derived errors are classified out (see
-// isPeerUnreachable) because a down peer is a normal monitoring condition;
-// what remains is a genuinely misbehaving socket, which must not spin the
-// reader at Debug level forever — the reader exits and the main loop re-dials.
-const maxConsecutiveReadFails = 10
+// probeRetryPause is the bounded pause before probeTarget re-dials after a
+// failed dial, a dead reader, or a panic restart. A persistent failure must
+// not spin dial -> failure with no pause.
+const probeRetryPause = time.Second
 
-// isPeerUnreachable reports whether err is an ICMP-derived peer/path failure
-// rather than a local socket failure. On a connected UDP socket these arrive
-// as ECONNREFUSED (Linux port-unreachable), ECONNRESET (Windows reports the
-// same condition this way) or EHOSTUNREACH/ENETUNREACH (a router replied with
-// unreachable). The probe times out naturally and must keep its reader.
-//
-// The errno set is per-platform (peerUnreachableErrnos, in the
-// unreachable_*.go files): Windows reports raw winsock codes, so a single
-// cross-platform list built from the portable syscall constants would compile
-// everywhere and never match there.
-func isPeerUnreachable(err error) bool {
-	for _, target := range peerUnreachableErrnos {
-		if errors.Is(err, target) {
-			return true
-		}
+// retryProbeLoop is the shared failure tail of probeTarget's dial-retry,
+// reader-death and panic-restart paths: it logs through logf (throttled by
+// the caller, nil to log nothing), then pauses before the next dial.
+// resetProbeState asserts that nothing is being probed during the pause —
+// link_up cleared and /status re-emitted with a zero socket age so /readyz
+// stops reporting ready. The reader-death path passes false: handleReaderDead
+// already made that call, and a single blip must not flap link_up. Returns
+// false when ctx was cancelled during the pause, i.e. probeTarget must return.
+func retryProbeLoop(ctx context.Context, m targetMetrics, state *probeLoopState, stats *AdaptiveStats, resetProbeState bool, logf func()) bool {
+	if resetProbeState {
+		m.linkUp.Set(0)
+		state.linkUp = false
+		state.socketStart = time.Time{}
+		emitTargetStatus(m, state, stats, stats.CurrentRTO(), 0, 0)
 	}
-	return false
+	// During shutdown ctx is cancelled and the failure is expected: do not
+	// report it as an error.
+	if logf != nil && ctx.Err() == nil {
+		logf()
+	}
+	return sleepCtx(ctx, probeRetryPause)
 }
 
 // errReconnect is a sentinel returned by the echo loop to request a socket
@@ -274,13 +127,7 @@ type probeLoopState struct {
 // DNS is re-resolved, and a dial failure — including a transient DNS
 // outage at startup — is retried rather than killing the target.
 func probeTarget(ctx context.Context, t Target, cfg Config) {
-	// Per-target overrides: Interval/Timeout 0 means use global.
-	if t.Interval != 0 {
-		cfg.BaseInterval = t.Interval
-	}
-	if t.Timeout != 0 {
-		cfg.BaseTimeout = t.Timeout
-	}
+	cfg.BaseInterval, cfg.BaseTimeout = t.EffectiveTiming(cfg)
 	logger := slog.With("target", t.Name, "address", t.Address)
 	stats := NewAdaptiveStats(cfg.BaseTimeout)
 	m := newTargetMetrics(cfg.Source, t)
@@ -311,7 +158,7 @@ func probeTarget(ctx context.Context, t Target, cfg Config) {
 	}
 	// Throttle dial-failure logging: first failure logs immediately, then
 	// at most once per minute (a DNS outage retries every second).
-	var lastDialLog time.Time
+	dialLog := logThrottle{interval: time.Minute}
 
 	m.linkUp.Set(0)
 	for {
@@ -327,28 +174,21 @@ func probeTarget(ctx context.Context, t Target, cfg Config) {
 			// consecutiveMisses cannot advance, so a re-established session
 			// would keep showing a stale link_up=1 across a prolonged
 			// DNS/interface outage. Probing is structurally impossible here.
-			m.linkUp.Set(0)
-			state.linkUp = false
 			m.internalDialRetry.Inc()
 			// Record the stuck-dialing state so /status shows targets that
-			// cannot even open a socket (DNS outage, firewall). Carry the MTU
-			// and last-echo age too so /status agrees with the gauges instead
-			// of rendering 0/-1 unknowns while the agent keeps retrying.
-			// Zero socketStart so the snapshot renders age 0 (not-ready)
-			// for the whole retry pause, then reuse the single snapshot
-			// shape shared with the reader-dead and panic paths.
-			state.socketStart = time.Time{}
-			emitTargetStatus(m, state, stats, stats.CurrentRTO(), 0, 0)
+			// cannot even open a socket (DNS outage, firewall) instead of
+			// probe-into-a-void staleness. retryProbeLoop clears link_up,
+			// zeroes the socket age (so /readyz reports not-ready for the
+			// whole pause) and re-emits the single snapshot shape shared
+			// with the reader-dead and panic paths.
 			// A DNS outage retries every second; log the first failure
 			// immediately, then at most once per minute so an Error-level
 			// message does not flood the log for the duration of the outage.
-			// During shutdown ctx is cancelled and the failure is expected:
-			// do not report it as an error.
-			if ctx.Err() == nil && (lastDialLog.IsZero() || time.Since(lastDialLog) >= time.Minute) {
-				logger.Error("Failed to open UDP socket; retrying", "err", err)
-				lastDialLog = time.Now()
-			}
-			if !sleepCtx(ctx, time.Second) {
+			if !retryProbeLoop(ctx, m, state, stats, true, func() {
+				if dialLog.allow(time.Now()) {
+					logger.Error("Failed to open UDP socket; retrying", "err", err)
+				}
+			}) {
 				return
 			}
 			continue
@@ -386,30 +226,29 @@ func probeTarget(ctx context.Context, t Target, cfg Config) {
 			// reader immediately (persistent SetReadDeadline failures) would
 			// otherwise spin dial -> reader-death with no pause. The internal
 			// error counter already recorded the event; throttle the log like
-			// the dial failures.
-			if ctx.Err() == nil && (lastDialLog.IsZero() || time.Since(lastDialLog) >= time.Minute) {
-				logger.Error("UDP reader stopped; re-dialing socket")
-				lastDialLog = time.Now()
-			}
-			if !sleepCtx(ctx, time.Second) {
+			// the dial failures. resetProbeState=false: handleReaderDead already
+			// dropped link_up when the miss threshold was reached, so a single
+			// blip must not flap it here.
+			if !retryProbeLoop(ctx, m, state, stats, false, func() {
+				if dialLog.allow(time.Now()) {
+					logger.Error("UDP reader stopped; re-dialing socket")
+				}
+			}) {
 				return
 			}
 			continue
 		}
-		logger.Error("Echo loop panicked; restarting probe loop", "err", err)
 		m.internalPanic.Inc()
 		// A panic-restart means nothing is being probed during the pause:
 		// keep link_up honest (the next matched echo restores it) rather
-		// than freezing a healthy-looking 1 across repeated restarts.
-		m.linkUp.Set(0)
-		state.linkUp = false
-		// Re-emit /status now that link_up dropped: the per-interval snapshot
-		// lives inside the echo loop, which just exited, so without this /status
-		// would keep reporting link_up:true through the restart pause. Also
-		// zero socketStart so /readyz does not stay ready during the pause.
-		state.socketStart = time.Time{}
-		emitTargetStatus(m, state, stats, stats.CurrentRTO(), 0, 0)
-		if !sleepCtx(ctx, time.Second) {
+		// than freezing a healthy-looking 1 across repeated restarts. The
+		// /status re-emit inside retryProbeLoop matters here: the
+		// per-interval snapshot lives inside the echo loop, which just
+		// exited, so without it /status would keep reporting link_up:true
+		// (and /readyz ready) through the restart pause.
+		if !retryProbeLoop(ctx, m, state, stats, true, func() {
+			logger.Error("Echo loop panicked; restarting probe loop", "err", err)
+		}) {
 			return
 		}
 	}
@@ -437,34 +276,6 @@ func probeExpired(now, sentAt time.Time, timeout time.Duration) bool {
 		return true
 	}
 	return now.Sub(sentAt) > timeout
-}
-
-type response struct {
-	seq uint64
-	ts  uint64
-	// recvAt is the receive instant as a time.Time, NOT UnixNano: the
-	// monotonic reading it carries is what makes the RTT subtraction
-	// immune to a wall-clock step (a `date`/NTP jump or a VM snapshot
-	// restore while a probe is in flight produced a NEGATIVE sample —
-	// link_rtt_seconds_sum went backwards and AdaptiveStats went
-	// negative, collapsing the RTO floor).
-	recvAt time.Time
-	// recvQPC is the same instant on the high-resolution Windows counter
-	// (0 when unavailable); the wall clock alone is interrupt-time
-	// quantized there, which computed sub-quantum RTTs as exactly 0.
-	recvQPC   uint64
-	corrupted bool
-}
-
-// sentStamp carries the send-time markers for one in-flight probe:
-// sentAt is the instant the RTT and the timeout sweep use (it carries the
-// monotonic reading, so a wall-clock step cannot move it), sentNS is the
-// wire timestamp the echo must byte-equal, and qpc is the same instant on
-// the Windows high-resolution counter.
-type sentStamp struct {
-	sentAt time.Time
-	sentNS int64
-	qpc    uint64
 }
 
 type echoLoop struct {
@@ -640,165 +451,6 @@ func (l *echoLoop) run() (retErr error) {
 		}
 
 		l.sendProbe(timeout)
-	}
-}
-
-func (l *echoLoop) runReader() {
-	defer close(l.readerDone)
-	// Same panic contract as the echo loop below: a reader panic is
-	// per-event corruption, not a link condition. close(readerDone)
-	// still fires (deferred above), so the main loop re-dials via the
-	// errReaderDead path instead of probing into a void, and the
-	// failure is counted and logged at Error rather than vanishing.
-	defer func() {
-		if r := recover(); r != nil {
-			l.logger.Error("Panic in UDP reader; stopping reader", "panic", r)
-			l.m.internalPanic.Inc()
-		}
-	}()
-	// Read into a buffer larger than the payload so an oversized
-	// datagram is not silently truncated to PayloadSize by the kernel
-	// and mistaken for a valid probe (Read truncates to the buffer).
-	// Frame shape: constant for this socket's lifetime (depends only
-	// on configuration fixed at loop start).
-	buf := make([]byte, MaxDatagramSize)
-	// Scratch for regenerating the expected payload pattern; reused
-	// across packets (single reader goroutine).
-	var payloadScratch []byte
-	if l.cfg.Payload > 0 {
-		payloadScratch = make([]byte, l.cfg.Payload)
-	}
-	// One reusable HMAC state for the reader goroutine (the send loop
-	// has its own; crypto/hmac state is not safe for concurrent use).
-	var rMac *probeMACer
-	if l.cfg.EchoSecret != "" {
-		rMac = newProbeMACer(l.cfg.EchoSecret)
-	}
-	deadlineFails := 0
-	// readFails bounds consecutive non-timeout Read errors: they can be
-	// persistent (a dead interface surfaces each poll as an error) and a
-	// bare `continue` would busy-spin at Debug level. Reset on any
-	// successful read or timeout.
-	readFails := 0
-	for {
-		if l.ctx.Err() != nil {
-			return
-		}
-		if err := l.conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond)); err != nil {
-			// A deadline that cannot be set means the socket is unusable;
-			// bail out instead of hot-spinning on a guaranteed error. The
-			// periodic reconnect re-creates the reader.
-			deadlineFails++
-			if deadlineFails >= 3 {
-				l.logger.Error("SetReadDeadline persistently failing; stopping reader", "err", err)
-				return
-			}
-			continue
-		}
-		deadlineFails = 0
-
-		n, err := l.conn.Read(buf)
-		if err != nil {
-			if os.IsTimeout(err) {
-				readFails = 0
-				continue
-			}
-			if errors.Is(err, net.ErrClosed) || l.ctx.Err() != nil {
-				return
-			}
-			// ICMP-derived errors (port unreachable / host or net
-			// unreachable — Windows reports the port case as a reset) are the
-			// NORMAL signal that the far end or a hop is down: the probe
-			// simply times out. They must not count as reader failures, or a
-			// legitimately DOWN target would kill its reader once a second,
-			// bump link_prober_internal_errors_total and flood the log with
-			// Errors — for a state the monitor is supposed to report calmly.
-			if isPeerUnreachable(err) {
-				readFails = 0
-				l.logger.Debug("UDP read error (peer unreachable); probe will time out", "err", err)
-				continue
-			}
-			// Anything else persistent is unexpected: bound it so the reader
-			// cannot spin at Debug level forever.
-			readFails++
-			if readFails >= maxConsecutiveReadFails {
-				l.logger.Error("Persistent UDP read errors; stopping reader",
-					"consecutive_failures", readFails, "err", err)
-				return
-			}
-			l.logger.Debug("UDP read error", "err", err)
-			continue
-		}
-		readFails = 0
-		// Stamp the receive instant BEFORE any validation: the size,
-		// magic and (with -echo-secret) full-frame HMAC gates cost 1-3us
-		// of SHA-256, which is material on LAN RTTs and would bias every
-		// sample by that amount. Everything after this line is our own
-		// filtering, not time on the wire.
-		recvAt := time.Now()
-		recvQPC, _ := qpcNow()
-		if n != l.expectedSize {
-			continue
-		}
-		if string(buf[0:8]) != MagicBytes {
-			continue
-		}
-
-		seq := binary.LittleEndian.Uint64(buf[8:16])
-		ts := binary.LittleEndian.Uint64(buf[16:24])
-		if l.cfg.EchoSecret != "" {
-			// Verify under the coverage this client SENT with; no
-			// fallback is needed or safe: the server echoes buf[:n]
-			// unmodified (server.go WriteTo), so an echo can only carry
-			// the tag we wrote. A full-frame frame is either echoed
-			// intact (the dual-accept server) or never echoes at all —
-			// a v0.7 header-only server rejects it before echoing,
-			// which is why -hmac-coverage=header remains the documented
-			// escape hatch for a v0.7 peer. Zero-payload frames are
-			// excluded from the full-frame check because the two
-			// coverages coincide byte-for-byte there (pinned by
-			// TestHMACCoverageZeroPayloadEquivalence), so the header
-			// check is the same check.
-			if tagsPayload(l.cfg.HmacCoverage, l.cfg.Payload) {
-				if !rMac.verifyFullFrame(buf[:n]) {
-					continue
-				}
-			} else if !rMac.verifyHeader(seq, ts, buf[24:32]) {
-				continue
-			}
-		}
-		resp := response{seq: seq, ts: ts, recvAt: recvAt, recvQPC: recvQPC}
-		if l.cfg.Payload > 0 {
-			// Validate the echoed payload byte-for-byte against the
-			// pattern regenerated from the frame's own seq/ts.
-			plOff := PayloadSize
-			if l.cfg.EchoSecret != "" {
-				plOff = PayloadSizeWithHMAC
-			}
-			fillPayload(payloadScratch, seq, ts)
-			resp.corrupted = !bytes.Equal(payloadScratch, buf[plOff:plOff+l.cfg.Payload])
-		}
-
-		// Push with PRIORITY over cancellation: this select must not
-		// gamble on the random case pick when both the channel and
-		// ctx.Done are ready - an echo already parsed (read from the
-		// wire) and then dropped here would be swept as a timeout at
-		// loop exit (fabricated loss on a probe the link answered).
-		// respCh is sized to the pending-window cap, so a non-blocking
-		// send has room on every realistic path; the blocking fallback
-		// exists only for the pathological full-channel case, where the
-		// done/ctx branches still bound the reader.
-		select {
-		case l.respCh <- resp:
-		default:
-			select {
-			case l.respCh <- resp:
-			case <-l.ctx.Done():
-				return
-			case <-l.done:
-				return
-			}
-		}
 	}
 }
 

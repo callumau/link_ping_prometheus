@@ -436,7 +436,7 @@ func TestRun_MetricsServerDeathIsFatal(t *testing.T) {
 	prg.testServeMetrics = func() (*http.Server, <-chan struct{}, error) {
 		// The real binder with the same captured-string discipline as
 		// production (httpserver.Start takes values, not flag reads).
-		srv, done, err := httpserver.Start("127.0.0.1:0", "", "", "", "", prober.NewStatusRegistry(), false, "both")
+		srv, done, err := httpserver.Start(httpserver.Config{Addr: "127.0.0.1:0", Status: prober.NewStatusRegistry(), Mode: "both"})
 		srvHandle = srv
 		close(started)
 		return srv, done, err

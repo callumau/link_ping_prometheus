@@ -29,8 +29,8 @@ type syscallConn interface {
 
 // Protocol constants.
 const (
-	DefaultAlpha    = 0.125
-	DefaultBeta     = 0.25
+	DefaultAlpha = 0.125
+	DefaultBeta  = 0.25
 	// DefaultClockGranularity is G in RFC 6298: the granularity of the
 	// clock used to measure RTT, used as the lower bound for 4*RTTVAR.
 	DefaultClockGranularity = time.Millisecond
@@ -55,6 +55,25 @@ const (
 // sent/rtt/timedout/inflight balance intact across the re-dial. A variable
 // (not a constant) so tests can lower it.
 var ReconnectInterval = 5 * time.Minute
+
+// logThrottle bounds how often a repeating failure is logged: the first
+// occurrence is always emitted, then at most once per interval, so an outage
+// that retries every second cannot flood the log while its first line stays
+// visible. Not safe for concurrent use: each holder belongs to one goroutine.
+type logThrottle struct {
+	interval time.Duration
+	last     time.Time
+}
+
+// allow reports whether a line is due at now, and records it as emitted.
+// The zero value allows the first call immediately.
+func (t *logThrottle) allow(now time.Time) bool {
+	if !t.last.IsZero() && now.Sub(t.last) < t.interval {
+		return false
+	}
+	t.last = now
+	return true
+}
 
 // Config holds the client probing configuration.
 type Config struct {
@@ -154,14 +173,9 @@ func validatePendingWindow(baseInterval, baseTimeout time.Duration, targets []Ta
 	if err := checkPendingWindow(baseInterval, baseTimeout); err != nil {
 		return err
 	}
+	base := Config{BaseInterval: baseInterval, BaseTimeout: baseTimeout}
 	for _, t := range targets {
-		interval, timeout := baseInterval, baseTimeout
-		if t.Interval != 0 {
-			interval = t.Interval
-		}
-		if t.Timeout != 0 {
-			timeout = t.Timeout
-		}
+		interval, timeout := t.EffectiveTiming(base)
 		if err := checkPendingWindow(interval, timeout); err != nil {
 			return fmt.Errorf("target %q: %w", t.Name, err)
 		}

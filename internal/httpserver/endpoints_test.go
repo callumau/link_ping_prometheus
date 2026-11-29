@@ -132,7 +132,7 @@ func TestReadyzSemantics(t *testing.T) {
 // response reads as the monitor itself being down. Reads stay short so a slow
 // client still cannot hold a connection.
 func TestStartMetricsServerTimeouts(t *testing.T) {
-	srv, done, err := Start("127.0.0.1:0", "", "", "", "", prober.NewStatusRegistry(), false, "client")
+	srv, done, err := Start(Config{Addr: "127.0.0.1:0", Status: prober.NewStatusRegistry(), Mode: "client"})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -287,7 +287,7 @@ func TestStatusEndpointIsGatedLikeMetrics(t *testing.T) {
 	prober.InitMetrics()
 	reg := prober.NewStatusRegistry()
 	reg.Update(prober.TargetStatus{Name: "t", Address: "127.0.0.1:4000"})
-	srv, done, err := Start("127.0.0.1:0", "alice", "s3cret", "", "", reg, false, "client")
+	srv, done, err := Start(Config{Addr: "127.0.0.1:0", User: "alice", Pass: "s3cret", Status: reg, Mode: "client"})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -343,7 +343,7 @@ func TestMetricsServerErrorLogReachesSlog(t *testing.T) {
 	writeTestCert(t, certPath, keyPath, "metrics-server", 1)
 	logs := captureLogs(t)
 
-	srv, done, err := Start("127.0.0.1:0", "", "", certPath, keyPath, prober.NewStatusRegistry(), false, "server")
+	srv, done, err := Start(Config{Addr: "127.0.0.1:0", Cert: certPath, Key: keyPath, Status: prober.NewStatusRegistry(), Mode: "server"})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -379,7 +379,7 @@ func TestMetricsServerCertReloadWithoutRestart(t *testing.T) {
 	certPath, keyPath := filepath.Join(dir, "cert.crt"), filepath.Join(dir, "cert.key")
 	writeTestCert(t, certPath, keyPath, "cert-one", 101)
 
-	srv, done, err := Start("127.0.0.1:0", "", "", certPath, keyPath, prober.NewStatusRegistry(), false, "server")
+	srv, done, err := Start(Config{Addr: "127.0.0.1:0", Cert: certPath, Key: keyPath, Status: prober.NewStatusRegistry(), Mode: "server"})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -439,7 +439,7 @@ func TestMetricsServerCertReloadFailureKeepsPrevious(t *testing.T) {
 		t.Fatalf("read renewed key: %v", err)
 	}
 
-	srv, done, err := Start("127.0.0.1:0", "", "", certPath, keyPath, prober.NewStatusRegistry(), false, "server")
+	srv, done, err := Start(Config{Addr: "127.0.0.1:0", Cert: certPath, Key: keyPath, Status: prober.NewStatusRegistry(), Mode: "server"})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
