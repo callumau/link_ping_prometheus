@@ -89,10 +89,14 @@ internal/service/
 internal/prober/
   prober.go                 — Config, protocol constants, HMAC helpers, pending-window cap
   adaptive.go               — RFC 6298 RTO estimation (AdaptiveStats)
-  supervisor.go             — Target, LoadTargets, RunClient, hot reload
-  client.go                 — per-target UDP probe loop (echo loop, reader, state)
+  supervisor.go             — RunClient supervisor, hot reload, stragglers
+  client.go                 — per-target UDP probe loop (echo loop, state, flush paths)
+  client_reader.go          — reader goroutine, echo validation, ICMP classification
+  client_metrics.go         — per-target metric handles, emission, series deletion
+  targets.go                — Target, JSON decoding, LoadTargets, self-filter
   wire.go                   — frame encode/parse and HMAC-SHA256 helpers
-  server.go                 — UDP echo responder, allowlist, rate limits, client series
+  server.go                 — UDP echo responder: handlePacket order, client series
+  server_guard.go           — allowlist, per-IP/global rate limiter, echo dup guard
   metrics.go                — Prometheus metric vars, InitMetrics, MetricsAuth
   status.go                 — /status registry (target snapshots + process memory)
   validate.go               — Target address validation (ValidateTarget)
@@ -117,7 +121,7 @@ internal/prober/
   mtu_linux_test.go         — DF socket option applied to a v4 socket
   dscp_test.go              — DSCP socket option
   validate_dscp_test.go     — DSCP range validation
-  bench_test.go             — resolve-once vs per-event label lookup, payload fill, allowlist
+  bench_test.go             — resolve-once vs per-event label lookup, payload fill, allowlist, handlePacket / frame build+parse / rate-limiter hot paths
 test/e2e/
   e2e_main_test.go          — Opt-in end-to-end harness (LPP_E2E_* gates)
   service_windows_test.go   — SCM install/start/stop lifecycle, credential env delivery
