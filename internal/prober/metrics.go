@@ -61,16 +61,13 @@ var (
 		Name: "link_probes_inflight",
 		Help: "Current number of probes sent but waiting for a response or timeout. Grows during stalls.",
 	}, []string{"source", "target", "address"})
-	// RTTSeconds is a classic histogram with explicit buckets plus
-	// native histogram support (client-side observation of the same
-	// series with finer native buckets). Quantiles and means are
-	// derived in PromQL via rate()/histogram_quantile() so any time
-	// window can be queried.
+	// RTTSeconds is a classic histogram with explicit buckets.
+	// Quantiles and means are derived in PromQL via
+	// rate()/histogram_quantile() so any time window can be queried.
 	RTTSeconds = prometheus.NewHistogramVec(prometheus.HistogramOpts{
-		Name:                        "link_rtt_seconds",
-		Help:                        "Round-trip time in seconds. Samples beyond the largest finite bucket (3s) are those that outlived the 3s RTO cap: a link whose applied RTO exceeds 3s (SRTT above 1.5s), a fixed -timeout above 3s, or simply an echo that missed its RTO by up to one probe interval (the deadline is the first tick after it expires).",
-		Buckets:                     RTTBuckets,
-		NativeHistogramBucketFactor: 1.1,
+		Name:    "link_rtt_seconds",
+		Help:    "Round-trip time in seconds. Samples beyond the largest finite bucket (3s) are those that outlived the 3s RTO cap: a link whose applied RTO exceeds 3s (SRTT above 1.5s), a fixed -timeout above 3s, or simply an echo that missed its RTO by up to one probe interval (the deadline is the first tick after it expires).",
+		Buckets: RTTBuckets,
 	}, []string{"source", "target", "address"})
 	// JitterSeconds is the smoothed RTT jitter (RFC 3550 §6.4.1:
 	// J += (|D(i-1,i)| - J)/16) computed from consecutive probe RTT

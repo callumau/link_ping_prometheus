@@ -113,7 +113,7 @@ sc.exe query link_ping_prometheus
 | Signal | Where | Healthy over days |
 |---|---|---|
 | `process.heap_alloc_bytes` | `/status` | flat (±8 MB of the T+10m sample) |
-| `process.heap_idle_bytes - heap_released_bytes` | `/status` | small and not climbing; `-mem-scavenge` should return it |
+| `process.heap_idle_bytes - heap_released_bytes` | `/status` | small and not climbing; only `-mem-scavenge` (enabled explicitly) returns it |
 | `process.goroutines` | `/status` | flat (2 per target + server loops + scrape handlers) |
 | `process.gc_count` | `/status` | rising steadily is normal; a jump in growth rate is not |
 | RSS / private bytes | OS | flat; Windows commit is the one that grows if scavenging fails |

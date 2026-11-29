@@ -99,7 +99,7 @@ link_ping_prometheus -mode=<mode> [flags]
 | `-dscp` | `0` | Client: DSCP mark 0-63 on probes (46 = EF); best effort, Linux |
 | `-payload` | `0` | Client: bytes beyond the header, up to 1400; a deterministic pattern validated on echo |
 | `-targets-reload-interval` | `0` | Client: poll the `-targets` file and apply changes without a restart |
-| `-mtu-sweep` | `1m` | Client: sweep DF-set probe sizes to find the largest frame the path carries (`0` disables) |
+| `-mtu-sweep` | `5m` | Client: sweep DF-set probe sizes to find the largest frame the path carries (`0` disables) |
 | `-adaptive` | `true` | Adaptive RFC 6298 RTO |
 | `-source` | `""` | Source label on every series, e.g. the local site (`sydney-dc`); defaults to hostname |
 | `-metrics-user` | `""` | Basic auth username for `/metrics` (env `LINK_PING_METRICS_USER`) |
@@ -108,7 +108,7 @@ link_ping_prometheus -mode=<mode> [flags]
 | `-metrics-tls-key` | `""` | TLS private key file for `/metrics` (requires `-metrics-tls-cert`) |
 | `-metrics-allow-insecure` | `false` | Allow Basic Auth without TLS; plaintext auth is otherwise rejected |
 | `-metrics-gzip` | `false` | Gzip-compress `/metrics` when the scraper offers it |
-| `-mem-scavenge` | `5m` | Force a heap scavenge at this interval so unused heap returns to the OS (`0` disables; `100ms` minimum) |
+| `-mem-scavenge` | `0` | Force a heap scavenge at this interval so unused heap returns to the OS (`0` disables — the default; `100ms` minimum when enabled) |
 | `-json-logs` | `false` | Log in JSON format |
 | `-log-file` | `""` | Append logs to this file too (required under the Windows service) |
 | `-log-file-max-mb` | `10` | Max log size in MB before rotation (`0` disables; requires `-log-file`) |
@@ -149,7 +149,7 @@ More detail:
   `ps`.
 - `-metrics-gzip`: off by default: promhttp pools one gzip writer per CPU
   holding ~0.7MB of flate state — up to ~0.7MB x `GOMAXPROCS`.
-- `-mem-scavenge`: below `100ms` is refused (exit 1), because every tick is a
+- `-mem-scavenge`: off by default; when enabled, below `100ms` is refused (exit 1), because every tick is a
   stop-the-world `runtime.ReadMemStats` (plus a `debug.FreeOSMemory` once the
   releasable threshold is met) in a process whose job is measuring RTT. Also
   skipped unless at least 4MB of releasable heap is held
@@ -230,7 +230,7 @@ shortest outage you want to read as 100% loss.
 | `link_probes_throttled_total` | Counter | Probes skipped while the pending window was full — a probe-rate cut, not loss |
 | `link_prober_internal_errors_total` | Counter | Prober-internal failures, by `reason`: `panic`, `reader_dead`, `dial_retry`, `stop_timeout` |
 | `link_probes_inflight` | Gauge | Probes sent but still awaiting a response or timeout |
-| `link_rtt_seconds` | Histogram | RTT histogram; bucket edges and native histograms below |
+| `link_rtt_seconds` | Histogram | RTT histogram; bucket edges below |
 | `link_rtt_seconds_bucket/sum/count` | Histogram | Classic-bucket series; derive quantiles and means in PromQL |
 | `link_rtt_jitter_seconds` | Gauge | Smoothed RTT jitter (RFC 3550 §6.4.1), computed in the exporter; reset on the first echo after a sequence gap |
 | `link_rto_seconds` | Gauge | Applied adaptive RTO (RFC 6298), doubled on timeouts, floor `max(200ms, 2x SRTT)` |
@@ -246,7 +246,7 @@ shortest outage you want to read as 100% loss.
 Percentiles and loss are not precomputed: `rate()` and `histogram_quantile()`
 derive them over any window (1m, 1h, 24h). `link_rtt_seconds` uses
 explicit buckets `{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 3.0}`
-seconds plus native histograms (`NativeHistogramBucketFactor` 1.1), alongside
+seconds, alongside
 the library's `promhttp_metric_handler_requests_*` counters.
 
 Notes:

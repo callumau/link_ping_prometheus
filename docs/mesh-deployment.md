@@ -585,7 +585,7 @@ size as the probe — no amplification), with a 112-bit IPv4 path (20B IP +
 - `-payload=1400`: 0.4 Mbit/s/site, 40× more per-probe bytes, so use it on a
   subset of links rather than the whole mesh. Counts
   `link_probes_corrupted_total` instead of loss for a corrupted echo.
-- `-mtu-sweep` (default `1m`, per target): a DF-set binary search each
+- `-mtu-sweep` (default `5m`, per target): a DF-set binary search each
   interval, ~20–23 attempts per target per sweep (bounded by
   ~2·log2(1400)+2 in `internal/prober/mtu.go`), retried once per failing
   size. Use it where PMTUD breakage is plausible (VPN/overlay/PPPoE); raise

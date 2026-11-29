@@ -60,7 +60,7 @@ corrections apply first:
 - `link_server_echo_errors_total`: the probe reached the server but its echo
   never returned, and the client counts that as loss — subtract the rate.
 - `link_mtu_probes_sent_total`: the DF MTU sweep sends the same header frame to
-  the same address, so a default `-mtu-sweep=1m` deployment counts those probes
+  the same address, so a default `-mtu-sweep=5m` deployment counts those probes
   too and `received` can exceed `sent` — subtract the sweep.
 
 ```promql
@@ -113,8 +113,8 @@ Two configurations make it routine: an SRTT above 1.5s (the applied timeout
 floors at 2×SRTT, above the 3s cap, on purpose) and `-timeout` above 3s — the
 configured seed raises the RTO ceiling, so it is honoured with the default
 `-adaptive` as well as with `-adaptive=false`.
-The native histogram (bucket factor 1.1) carries fine-grained data that
-Prometheus aggregates transparently when native-histogram support is enabled.
+The exporter emits classic bucket series only, so query the
+`link_rtt_seconds_bucket` samples above rather than a native histogram.
 
 RTT samples are conservative by construction: a probe is timed when the reader
 drains the echo, so buffering can only inflate a sample, never deflate it. The
