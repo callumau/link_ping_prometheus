@@ -2,7 +2,7 @@
 
 ## MTU discovery
 
-`-mtu-sweep` (default `1m`, `0` disables) proves a path carries full-size
+`-mtu-sweep` (default `5m`, `0` disables) proves a path carries full-size
 traffic. A 24-byte probe proves only that the path exists: VPN tunnels,
 PPPoE/GRE/VXLAN overlays and broken PMTUD pass small packets while black-holing
 full-size ones — "monitor says healthy, users say broken".
@@ -68,7 +68,8 @@ agent's footprint: it is a safety valve, not a footprint knob.
 ratchet Go's heap high-water mark upward, which the runtime does not return
 while the agent is idle.
 
-`-mem-scavenge` (default `5m`, `0` disables) forces a scavenge so the
+`-mem-scavenge` (disabled by default; set a duration to enable, `0` disables)
+forces a scavenge so the
 high-water mark returns to the OS. Any other value below `100ms` is refused at
 startup: each tick is a stop-the-world `runtime.ReadMemStats` (plus a
 `debug.FreeOSMemory` above the releasable threshold), and in a process whose

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"sync"
 	"time"
 )
 
@@ -15,14 +16,22 @@ import (
 // path does not survive N. Results feed link_path_mtu_bytes and /status.
 // DF probes that vanish are counted in link_mtu_probes_lost_total —
 // deliberately OUTSIDE the main sent/rtt/timed_out/corrupted balance so
-// MTU probing never pollutes the loss ratio. Each sweep opens its own DF
-// socket so the main probe socket's fragmentation behavior is untouched.
-// Echoes are held to the same identity checks as the main reader's
+// MTU probing never pollutes the loss ratio. The sweep uses its OWN DF-set
+// socket so the main probe socket's fragmentation behavior is untouched; it
+// is kept alive across sweeps (dialed lazily, retired only when a sweep
+// fails) so an idle 5m-sweep does not pay an fd + watcher goroutine per
+// tick. Echoes are held to the same identity checks as the main reader's
 // responses (see readEcho): echoed sequence, echoed timestamp byte-equality,
 // and the echoed HMAC tag when -echo-secret is set — the sweep socket is a
 // connected socket on the same public frame layout, so an echo that the
 // prober did not send must not steer the search.
 func runMTUSweep(ctx context.Context, t Target, cfg Config, m targetMetrics, state *probeLoopState, logger *slog.Logger) {
+	defer func() {
+		if r := recover(); r != nil {
+			logger.Error("Panic in MTU sweep; stopping sweep", "panic", r)
+			m.internalPanic.Inc()
+		}
+	}()
 	// NewTimer(0): the first sweep fires immediately so path_mtu_bytes
 	// is populated on startup instead of after the first full interval.
 	timer := time.NewTimer(0)
@@ -30,48 +39,87 @@ func runMTUSweep(ctx context.Context, t Target, cfg Config, m targetMetrics, sta
 	headerSize := probeHeaderSize(cfg.EchoSecret)
 	var warnedDF bool
 	var warnedDSCP bool
+	// swConn is the sweep's persistent DF socket. connMu exists only so the
+	// cancellation watcher below can close it from its own goroutine.
+	var (
+		connMu sync.Mutex
+		swConn net.Conn
+	)
+	// retire closes and forgets the current socket, so the next sweep dials
+	// afresh. Idempotent: the watcher and the loop can both call it.
+	retire := func() {
+		connMu.Lock()
+		c := swConn
+		swConn = nil
+		connMu.Unlock()
+		if c != nil {
+			_ = c.Close()
+		}
+	}
+	// ONE cancellation watcher for the whole sweep lifetime (instead of one
+	// per sweep): closing the current socket is what unblocks an in-flight
+	// DF send or read immediately, so probeTarget's tracked join stays
+	// inside stragglerStopTimeout.
+	watchDone := make(chan struct{})
+	defer func() {
+		close(watchDone)
+		retire()
+	}()
+	go func() {
+		select {
+		case <-ctx.Done():
+			retire()
+		case <-watchDone:
+		}
+	}()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-timer.C:
 		}
-		conn, err := dialUDP(ctx, "udp", t.Address)
-		if err != nil {
-			// Transient dial failure: the main loop's handling governs
-			// link_up; the sweep just waits for the next tick.
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
+		connMu.Lock()
+		conn := swConn
+		connMu.Unlock()
+		if conn == nil {
+			c, err := dialUDP(ctx, "udp", t.Address)
+			if err != nil {
+				// Transient dial failure: the main loop governs link_up; just wait for next tick.
+				stopDrain(timer)
+				timer.Reset(cfg.MTUSweep)
+				continue
+			}
+			if ctx.Err() != nil {
+				c.Close()
+				return
+			}
+			if err := setDontFragment(c); err != nil {
+				c.Close()
+				if !warnedDF {
+					warnedDF = true
+					logger.Warn("MTU sweep disabled: cannot set DF on this platform", "err", err)
+				}
+				return
+			}
+			// Mark the sweep socket like the main probes: -dscp exists so QoS-managed
+			// networks treat probes as the traffic class they emulate, and on a policed
+			// path an unmarked DF probe can be shaped or dropped differently from the
+			// marked main probes — the sweep would then report a smaller MTU than the
+			// path actually provides. Best effort, warned once.
+			if cfg.DSCP > 0 {
+				if err := setDSCP(c, cfg.DSCP, c.RemoteAddr()); err != nil {
+					if !warnedDSCP {
+						warnedDSCP = true
+						logger.Warn("MTU sweep probes cannot be DSCP-marked; sweep continues unmarked", "dscp", cfg.DSCP, "err", err)
+					}
 				}
 			}
-			timer.Reset(cfg.MTUSweep)
-			continue
-		}
-		if err := setDontFragment(conn); err != nil {
-			conn.Close()
-			if !warnedDF {
-				warnedDF = true
-				logger.Warn("MTU sweep disabled: cannot set DF on this platform", "err", err)
-			}
-			return
-		}
-		// Mark the sweep socket like the main probes: -dscp exists so QoS-managed
-		// networks treat probes as the traffic class they emulate, and on a policed
-		// path an unmarked DF probe can be shaped or dropped differently from the
-		// marked main probes — the sweep would then report a smaller MTU than the
-		// path actually provides. Best effort, warned once.
-		if cfg.DSCP > 0 {
-			if err := setDSCP(conn, cfg.DSCP, conn.RemoteAddr()); err != nil {
-				if !warnedDSCP {
-					warnedDSCP = true
-					logger.Warn("MTU sweep probes cannot be DSCP-marked; sweep continues unmarked", "dscp", cfg.DSCP, "err", err)
-				}
-			}
+			connMu.Lock()
+			swConn = c
+			connMu.Unlock()
+			conn = c
 		}
 		largest, ok := sweepOnce(ctx, conn, cfg, m, state)
-		conn.Close()
 		if ok {
 			// Report the full probe frame size (header + payload);
 			// add 28 elsewhere for IP/UDP overhead when comparing to
@@ -80,20 +128,26 @@ func runMTUSweep(ctx context.Context, t Target, cfg Config, m targetMetrics, sta
 			m.pathMTU.Set(float64(frame))
 			state.pathMTU.Store(frame)
 		}
+		// A failed sweep (link down, DF-blocked, or a socket that errored
+		// mid-sweep) retires the socket so the next tick re-dials. So does a
+		// sweep that converged BELOW the full probe size: a DF send that hit
+		// EMSGSIZE leaves the kernel's error state (PMTU/ICMP) latched on
+		// this 5-tuple, and a persistent socket would replay it onto the next
+		// sweep's probes. Only a healthy full-size sweep keeps the socket. A
+		// cancelled sweep is retired by the watcher.
+		if !ok || largest < MaxPayloadBytes {
+			retire()
+		}
+		if ctx.Err() != nil {
+			return
+		}
 		stopDrain(timer)
 		timer.Reset(cfg.MTUSweep)
 	}
 }
 
-// mtuDeadline is the wait a single DF probe gets: the timeout the main loop is
-// currently applying. In adaptive mode that is the smoothed RTO, NOT the
-// configured -timeout — on a link whose RTT exceeds -timeout (the long-haul
-// case the dynamic RTO floor exists for) a static deadline would make every DF
-// probe time out, so the sweep could never discover anything and
-// MtuSweepUnresolved would blame DF blocking for a path that carries
-// full-size frames fine. The main loop publishes the applied timeout into
-// state.rtoNs after each tick (atomic); it is 0 before the first tick, which
-// falls back to cfg.BaseTimeout.
+// mtuDeadline returns the applied timeout for a DF probe (max of BaseTimeout
+// and the main loop's current adaptive RTO).
 func mtuDeadline(cfg Config, state *probeLoopState) time.Duration {
 	deadline := cfg.BaseTimeout
 	if ns := state.rtoNs.Load(); ns > 0 {
@@ -104,42 +158,17 @@ func mtuDeadline(cfg Config, state *probeLoopState) time.Duration {
 	return deadline
 }
 
-// readEcho waits for an echo of exactly size bytes whose sequence is one of
-// seqs, whose timestamp byte-equals the ts this sweep sent for that sequence
-// (sent maps seq -> ts), and — when the sweep runs with -echo-secret — whose
-// tag authenticates under the coverage the sweep sent with: coverage selects
-// between the header tag (v0.7 layout) and the full-frame tag over
-// header+payload with the tag slot skipped (digestFrame; for the
-// header-only probe the two coverages coincide byte-for-byte, so the header
-// check is the same check), compared constant-time (verifyHeader /
-// verifyFullFrame). The main reader applies the same identity checks to
-// its responses; without them a peer able to inject into the connected DF
-// socket could fabricate an echo for the currently probed size (sequence
-// numbers are deterministic) and steer the binary search.
-// Foreign datagrams and echoes of another size are SKIPPED rather than
-// taken as this probe's answer: one socket serves the whole sweep, so a late
-// echo of a larger size would otherwise be consumed as a failure of a smaller
-// size that may well survive, stepping the binary search below the real MTU.
-// Forged or stale frames are skipped the same way, and the deadline is
-// absolute, so skipping cannot extend the wait (and a stream of foreign
-// datagrams cannot spin the loop past it).
-func readEcho(ctx context.Context, conn net.Conn, buf []byte, size int, seqs []uint64, sent map[uint64]uint64, secret string, coverage HmacCoverage, deadline time.Time) error {
-	var verifyMac *probeMACer
-	if secret != "" {
-		verifyMac = newProbeMACer(secret)
-	}
+// readEcho waits until deadline for an echo of size bytes matching one of seqs
+// and its sent timestamp/HMAC tag. Foreign or other-size datagrams are skipped.
+// mac is the sweep's ONE reusable verifier (nil when -echo-secret is unset):
+// building an hmac state per DF probe attempt allocated on every step of the
+// binary search. The state is safe here because send and read are sequential
+// on the sweep's single goroutine, and every digest/verify resets it.
+func readEcho(ctx context.Context, conn net.Conn, buf []byte, size int, seqs []uint64, sent map[uint64]uint64, mac *probeMACer, coverage HmacCoverage, deadline time.Time) error {
+	readErrs := 0
 	for {
-		// The absolute probe deadline is SLICED into bounded re-arms: a
-		// mid-wait cancellation (reload stop, process shutdown) unblocks
-		// the sweep within one arm instead of stranding it for a whole
-		// applied RTO — the adaptive 2*SRTT floor is unbounded above, so
-		// the un-sliced wait could outlive the sweep's target loop by
-		// seconds (duplicate sweep traffic, stale link_path_mtu_bytes
-		// overwrite on kept-series restarts). The arm is clamped to the
-		// absolute deadline and never extends it, so the original
-		// contract — foreign datagrams cannot spin the loop past the
-		// deadline — is preserved; the ctx check between arms is bounded
-		// by the same constant as the main reader's cancellation check.
+		// Slice the read deadline into mtuReadArm increments so cancellation
+		// interrupts a long adaptive RTO wait promptly without extending deadline.
 		arm := deadline
 		if d := time.Until(deadline); d > mtuReadArm {
 			arm = time.Now().Add(mtuReadArm)
@@ -155,10 +184,26 @@ func readEcho(ctx context.Context, conn net.Conn, buf []byte, size int, seqs []u
 				if cerr := ctx.Err(); cerr != nil {
 					return cerr
 				}
+				readErrs = 0
+				continue
+			}
+			// A non-timeout error on a connected UDP socket is usually an
+			// ICMP-derived condition (frag-needed/EMSGSIZE from an earlier,
+			// larger DF probe, or port/host unreachable). ICMP messages carry
+			// no sequence identity, so charging one to the probe currently
+			// awaited would step the search below the real MTU. The probes
+			// were already sent; only the absolute deadline decides loss.
+			// Bounded so a genuinely broken socket cannot spin here.
+			if !time.Now().After(deadline) && readErrs < mtuMaxReadErrors {
+				readErrs++
+				if cerr := ctx.Err(); cerr != nil {
+					return cerr
+				}
 				continue
 			}
 			return err
 		}
+		readErrs = 0
 		// Cancellation checkpoint on EVERY received datagram, not only
 		// on arm expiry: the skip paths below re-arm immediately, so a
 		// socket that receives at least one datagram per arm (late echoes
@@ -198,19 +243,19 @@ func readEcho(ctx context.Context, conn net.Conn, buf []byte, size int, seqs []u
 			// the probe stays lost at the absolute deadline.
 			continue
 		}
-		if secret != "" {
-			// Verify under the coverage the sweep sent with; no fallback: the
-			// server echoes buf[:n] unmodified, so an echo can only carry the
-			// tag we wrote. buf[24:32] is in bounds here: secret set means
-			// size is at least PayloadSizeWithHMAC, and the size gate above
-			// already matched n == size.
-			ok := verifyMac.verifyHeader(got, wantSent, buf[24:32])
-			if !ok && coverage == HMACFullFrameCoverage {
-				// Full-frame coverage: the header check fails for a
-				// payload-bearing frame's full-frame tag, so verify the whole
-				// frame instead (tag slot skipped). Header-only probes
-				// already passed above — the coverages coincide there.
-				ok = verifyMac.verifyFullFrame(buf[:n])
+		if mac != nil {
+			// Verify under the coverage the sweep SENT with — exactly one,
+			// never either. Accepting the other coverage would let a frame
+			// tagged for a different deployment satisfy this probe, and it
+			// contradicts the main reader, which has no fallback. buf[24:32]
+			// is in bounds here: a MACer means size >= PayloadSizeWithHMAC
+			// and the size gate above matched n == size.
+			payload := size - PayloadSizeWithHMAC
+			var ok bool
+			if tagsPayload(coverage, payload) {
+				ok = mac.verifyFullFrame(buf[:n])
+			} else {
+				ok = mac.verifyHeader(got, wantSent, buf[24:32])
 			}
 			if !ok {
 				continue // wrong tag: not an echo the prober sent
@@ -220,22 +265,10 @@ func readEcho(ctx context.Context, conn net.Conn, buf []byte, size int, seqs []u
 	}
 }
 
-// mtuReadArm bounds a single MTU-sweep read arm: the sweep's absolute
-// probe deadline is re-armed in slices of this length so a cancellation
-// is honored within one arm instead of after a full applied RTO. Same
-// value the main UDP reader uses as its periodic ctx checkpoint.
-const mtuReadArm = 500 * time.Millisecond
+const mtuMaxReadErrors = 3
 
-// probeHeaderSize is the frame header length: 32 bytes when an HMAC tag is
-// present, 24 otherwise. One spelling for the sweep's buffer/write length
-// and the path-MTU frame size; buildProbeFrame derives the same value from
-// its MACer, which is created under the identical condition.
-func probeHeaderSize(echoSecret string) int {
-	if echoSecret != "" {
-		return PayloadSizeWithHMAC
-	}
-	return PayloadSize
-}
+// mtuReadArm bounds a single MTU-sweep read arm so cancellation is honored promptly.
+const mtuReadArm = 500 * time.Millisecond
 
 // sweepOnce binary-searches [0, MaxPayloadBytes] for the largest payload
 // that echoes back on the DF socket. A failed size is retried once
@@ -252,7 +285,11 @@ func sweepOnce(ctx context.Context, conn net.Conn, cfg Config, m targetMetrics, 
 	deadline := mtuDeadline(cfg, state)
 	headerSize := probeHeaderSize(cfg.EchoSecret)
 	buf := make([]byte, headerSize+MaxPayloadBytes)
-	var seq uint64
+	// Start in the upper half of uint64 so MTU sweep sequences never collide
+	// with the main loop's 1..N sequences in echoDupGuard when both fire within
+	// the same Windows clock-quantization tick.
+	const mtuSeqBase uint64 = 1 << 63
+	seq := mtuSeqBase
 	// One reusable HMAC state for the sweep's own goroutine.
 	var mac *probeMACer
 	if cfg.EchoSecret != "" {
@@ -276,18 +313,30 @@ func sweepOnce(ctx context.Context, conn net.Conn, cfg Config, m targetMetrics, 
 		// One spelling of the wire layout, shared with the main prober:
 		// see buildProbeFrame.
 		buildProbeFrame(buf, seq, ts, payload, mac, cfg.HmacCoverage)
-		m.mtuSent.Inc()
 		// Bounded write, like every other socket-op in the sweep: a UDP
 		// send can block when the local send buffer is saturated (peer
 		// stopped reading), and the probe join at client.go's probeTarget
 		// waits on the sweep goroutine — a wedged send would otherwise keep
-		// the target unprobed past every bound.
-		// pi-lens-ignore: go-ignored-call-result
-		_ = conn.SetWriteDeadline(time.Now().Add(deadline))
+		// the target unprobed past every bound. Clamp the deadline to the
+		// caller's cancellation so a reload/shutdown does not wait out the
+		// full probe deadline in a blocked send.
+		writeDeadline := time.Now().Add(deadline)
+		if cd, ok := ctx.Deadline(); ok && cd.Before(writeDeadline) {
+			writeDeadline = cd
+		}
+		_ = conn.SetWriteDeadline(writeDeadline)
 		if _, err := conn.Write(buf[:headerSize+payload]); err != nil {
-			m.mtuLost.Inc()
+			// A cancelled probe is not a sent or lost probe. This is the
+			// send-side twin of waitEcho's guard: counting a teardown here
+			// fabricated loss in link_mtu_probes_lost_total, the ratio
+			// operators alert on, on every mid-sweep reload.
+			if ctx.Err() == nil {
+				m.mtuSent.Inc()
+				m.mtuLost.Inc()
+			}
 			return 0
 		}
+		m.mtuSent.Inc()
 		sent[seq] = ts
 		return seq
 	}
@@ -298,7 +347,7 @@ func sweepOnce(ctx context.Context, conn net.Conn, cfg Config, m targetMetrics, 
 	// sent for this payload keeps the retry semantics: an echo of the first
 	// attempt arriving during the retry still proves survival.
 	waitEcho := func(payload int, seqs ...uint64) bool {
-		if err := readEcho(ctx, conn, buf, headerSize+payload, seqs, sent, cfg.EchoSecret, cfg.HmacCoverage, time.Now().Add(deadline)); err != nil {
+		if err := readEcho(ctx, conn, buf, headerSize+payload, seqs, sent, mac, cfg.HmacCoverage, time.Now().Add(deadline)); err != nil {
 			// A cancelled read is not a lost probe: readEcho deliberately
 			// returns ctx.Err() so the sweep winds down promptly on
 			// reload/shutdown, and counting it here would fabricate a loss
@@ -367,6 +416,9 @@ func sweepOnce(ctx context.Context, conn net.Conn, cfg Config, m targetMetrics, 
 		} else {
 			hi = mid - 1
 		}
+	}
+	if ctx.Err() != nil {
+		return -1, false
 	}
 	return best, true
 }

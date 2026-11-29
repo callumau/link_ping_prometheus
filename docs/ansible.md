@@ -5,7 +5,8 @@ service definition to remote Linux and Windows hosts:
 
 - Linux: systemd, using `installer/linux/link_ping_prometheus.service` — the
   hardened unit, driven by `/etc/link_ping_prometheus.env`.
-- Windows: SCM via `sc.exe`, with the same failure-recovery ladder as `main.go`.
+- Windows: SCM via `sc.exe`, with the same failure-recovery ladder as
+  `serviceSpec()` in `internal/service/service.go`.
 
 Secrets are delivered through the service environment on both platforms, never
 as service arguments. The secret-bearing tasks are marked `no_log` so they

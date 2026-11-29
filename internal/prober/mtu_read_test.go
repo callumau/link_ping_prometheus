@@ -3,7 +3,6 @@ package prober
 import (
 	"context"
 	"errors"
-	"net"
 	"os"
 	"sync/atomic"
 	"testing"
@@ -15,6 +14,7 @@ import (
 // sleeping peer: the whole point is which queued datagrams are accepted and
 // which are skipped.
 type scriptedReadConn struct {
+	stubConn
 	frames [][]byte
 	calls  atomic.Int64
 }
@@ -27,19 +27,20 @@ func (c *scriptedReadConn) Read(p []byte) (int, error) {
 	return copy(p, c.frames[i]), nil
 }
 
-func (c *scriptedReadConn) Write(b []byte) (int, error)      { return len(b), nil }
-func (c *scriptedReadConn) Close() error                     { return nil }
-func (c *scriptedReadConn) LocalAddr() net.Addr              { return nil }
-func (c *scriptedReadConn) RemoteAddr() net.Addr             { return nil }
-func (c *scriptedReadConn) SetDeadline(time.Time) error      { return nil }
-func (c *scriptedReadConn) SetReadDeadline(time.Time) error  { return nil }
-func (c *scriptedReadConn) SetWriteDeadline(time.Time) error { return nil }
-
 // dfFrameFull builds a well-formed echo frame of the given total size with the
 // given seq and ts, appending tag when non-nil (HMAC frames are 8 bytes
 // longer; callers pass size accordingly).
 func dfFrameFull(seq, ts uint64, size int, tag []byte) []byte {
 	return buildFrame(PayloadSize, seq, ts, size-PayloadSize, tag)
+}
+
+// macFor is the verifier readEcho expects for a given -echo-secret: nil for a
+// secret-less sweep, exactly what sweepOnce builds and reuses per probe.
+func macFor(secret string) *probeMACer {
+	if secret == "" {
+		return nil
+	}
+	return newProbeMACer(secret)
 }
 
 // TestReadEcho_SkipsForeignAndOtherSizedDatagrams pins the matching rule that
@@ -117,7 +118,7 @@ func TestReadEcho_SkipsForeignAndOtherSizedDatagrams(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			conn := &scriptedReadConn{frames: tc.frames}
 			buf := make([]byte, MaxDatagramSize)
-			err := readEcho(context.Background(), conn, buf, wantSize, []uint64{wantSeq}, sent, secret, HMACHeaderCoverage, deadline)
+			err := readEcho(context.Background(), conn, buf, wantSize, []uint64{wantSeq}, sent, macFor(secret), HMACHeaderCoverage, deadline)
 			if tc.wantErr {
 				if err == nil {
 					t.Fatal("expected the probe to be lost, readEcho accepted a datagram that was not ours")
@@ -133,7 +134,7 @@ func TestReadEcho_SkipsForeignAndOtherSizedDatagrams(t *testing.T) {
 	// Any sequence sent for this size is accepted, so an echo of attempt 1
 	// arriving during attempt 2 still proves survival (the retry contract).
 	conn := &scriptedReadConn{frames: [][]byte{dfFrameFull(41, wantTS, wantSize, nil)}}
-	if err := readEcho(context.Background(), conn, make([]byte, MaxDatagramSize), wantSize, []uint64{41, 42}, sent, secret, HMACHeaderCoverage, deadline); err != nil {
+	if err := readEcho(context.Background(), conn, make([]byte, MaxDatagramSize), wantSize, []uint64{41, 42}, sent, macFor(secret), HMACHeaderCoverage, deadline); err != nil {
 		t.Errorf("an echo of either attempt's sequence must be accepted, got %v", err)
 	}
 }
@@ -199,7 +200,7 @@ func TestReadEcho_VerifiesHMACTag(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			conn := &scriptedReadConn{frames: tc.frames}
 			buf := make([]byte, MaxDatagramSize)
-			err := readEcho(context.Background(), conn, buf, wantSize, []uint64{wantSeq}, sent, secret, HMACHeaderCoverage, deadline)
+			err := readEcho(context.Background(), conn, buf, wantSize, []uint64{wantSeq}, sent, macFor(secret), HMACHeaderCoverage, deadline)
 			if tc.wantErr {
 				if err == nil {
 					t.Fatal("expected the probe to be lost, readEcho accepted a frame that was not ours")
@@ -218,7 +219,7 @@ func TestReadEcho_VerifiesHMACTag(t *testing.T) {
 	both := map[uint64]uint64{41: s1TS, 42: s2TS}
 	tag1 := headerTag(secret, 41, s1TS)
 	conn2 := &scriptedReadConn{frames: [][]byte{dfFrameFull(41, s1TS, wantSize, tag1[:])}}
-	if err := readEcho(context.Background(), conn2, make([]byte, MaxDatagramSize), wantSize, []uint64{41, 42}, both, secret, HMACHeaderCoverage, deadline); err != nil {
+	if err := readEcho(context.Background(), conn2, make([]byte, MaxDatagramSize), wantSize, []uint64{41, 42}, both, macFor(secret), HMACHeaderCoverage, deadline); err != nil {
 		t.Errorf("an echo of either attempt's (seq, ts) pair must be accepted, got %v", err)
 	}
 }
@@ -276,7 +277,7 @@ func TestReadEcho_VerifiesHMACFullFrameTag(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			conn := &scriptedReadConn{frames: tc.frames}
 			buf := make([]byte, MaxDatagramSize)
-			err := readEcho(context.Background(), conn, buf, wantSize, []uint64{wantSeq}, sent, secret, HMACFullFrameCoverage, deadline)
+			err := readEcho(context.Background(), conn, buf, wantSize, []uint64{wantSeq}, sent, macFor(secret), HMACFullFrameCoverage, deadline)
 			if tc.wantErr {
 				if err == nil {
 					t.Fatal("expected the probe to be lost, readEcho accepted a tampered frame")
@@ -296,6 +297,7 @@ func TestReadEcho_VerifiesHMACFullFrameTag(t *testing.T) {
 // re-arm without ever letting an arm expire, so the only exit was the
 // absolute RTO deadline.
 type fakeDatagramConn struct {
+	stubConn
 	calls atomic.Int64
 }
 
@@ -309,15 +311,7 @@ func (c *fakeDatagramConn) Read(p []byte) (int, error) {
 	return 25, nil
 }
 
-func (c *fakeDatagramConn) Write(p []byte) (int, error)       { return len(p), nil }
-func (c *fakeDatagramConn) Close() error                      { return nil }
-func (c *fakeDatagramConn) LocalAddr() net.Addr               { return nil }
-func (c *fakeDatagramConn) RemoteAddr() net.Addr              { return nil }
-func (c *fakeDatagramConn) SetDeadline(time.Time) error       { return nil }
-func (c *fakeDatagramConn) SetWriteDeadline(time.Time) error  { return nil }
-func (c *fakeDatagramConn) SetReadDeadline(t time.Time) error { return nil }
-
-// TestReadEchoCancellationBoundedByDatagramStream pins the audit fix: a
+// TestReadEchoCancellationBoundedByDatagramStream pins that a
 // foreign-datagram stream that never lets a read arm expire must not
 // defer cancellation to the whole applied RTO — the ctx checkpoint on
 // every received datagram bounds the exit:border one arm plus a read.
@@ -330,7 +324,7 @@ func TestReadEchoCancellationBoundedByDatagramStream(t *testing.T) {
 		// Artificially far-future deadline: pre-fix, the foreign stream
 		// kept re-arming forever and cancellation was unbounded.
 		deadline := time.Now().Add(time.Hour)
-		done <- readEcho(ctx, conn, make([]byte, MaxDatagramSize), 1400, []uint64{7, 8, 9}, map[uint64]uint64{7: 1, 8: 2, 9: 3}, "", HMACHeaderCoverage, deadline)
+		done <- readEcho(ctx, conn, make([]byte, MaxDatagramSize), 1400, []uint64{7, 8, 9}, map[uint64]uint64{7: 1, 8: 2, 9: 3}, nil, HMACHeaderCoverage, deadline)
 	}()
 
 	// Let the skipping loop enter, then cancel while foreign datagrams
