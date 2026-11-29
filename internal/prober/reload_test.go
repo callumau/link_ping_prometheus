@@ -228,8 +228,7 @@ func metricSeriesExists(t *testing.T, family, source, target, address string) bo
 	return false
 }
 
-// TestBalanceHoldsAcrossKeptSeriesRestart pins the audit finding
-// client.reload-restart-cancel-abandon-unaccounted: a reload that changes
+// TestBalanceHoldsAcrossKeptSeriesRestart pins that a reload which changes
 // only a target's per-target interval keeps the series and restarts the
 // loop, and the old loop's clean-cancel exit must preserve the documented
 // balance sent == rtt_count + timed_out + inflight (+ corrupted) on the

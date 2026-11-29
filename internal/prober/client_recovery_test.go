@@ -13,9 +13,15 @@ import (
 	"time"
 )
 
-// White-box recovery tests for runEchoLoop/probeTarget exit paths that
+// White-box recovery tests for the echo loop/probeTarget exit paths that
 // cannot be triggered through the public API (write failures, injected
 // panics, dial-retry link_up state).
+
+// runEchoLoop drives one echo-loop instance. Production only reaches it
+// through probeTarget; the white-box tests drive it directly.
+func runEchoLoop(ctx context.Context, conn net.Conn, cfg Config, stats *AdaptiveStats, m targetMetrics, state *probeLoopState, logger *slog.Logger) error {
+	return newEchoLoop(ctx, conn, cfg, stats, m, state, logger).run()
+}
 
 // deadlineFailConn is a net.Conn whose SetReadDeadline always fails, so
 // the runEchoLoop reader gives up after its 3-failure bound. Read blocks
@@ -1131,8 +1137,8 @@ func (c *delayedEchoConn) Read(p []byte) (int, error) {
 	return n, nil
 }
 
-// TestEchoLoop_ExitDrainsLateEchoAsRTT pins the exit-accounting fix
-// (release-lane MED-2): an echo the reader has already READ when the
+// TestEchoLoop_ExitDrainsLateEchoAsRTT pins the exit accounting: an echo
+// the reader has already READ when the
 // probe loop is cancelled must still be accounted as RTT at exit, not
 // swept as a timeout. The reader parks holding the frame across the
 // loop's cancellation; the fixed exit path (close socket, bounded join

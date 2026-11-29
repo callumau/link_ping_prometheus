@@ -91,31 +91,21 @@ func WatchSink(ctx context.Context, sysLog EventlogSink, sink *CountedWriter, ev
 	}()
 }
 
-// HardenSink enforces the 0600 log invariant regardless of file
-// provenance. Logs carry peer IPs and internal topology, so they are never
-// world-readable, but os.OpenFile applies its mode only at creation: a file
-// placed at the configured path by someone else keeps its wider mode while
-// the agent appends topology into it. The Rotator used for rotation
-// re-runs this same chain on every rotation (see rotator.go), so a rotated
-// artifact cannot be opened by name behind the check. A symlinked path is
-// refused outright: it can redirect topology-bearing log lines into a file
-// owned by another local user. Fail-closed: the caller exits on error, like
-// the allowlist refusal.
-//
-// Windows: os.OpenFile's 0600 mode, os.Stat (always 0666) and f.Chmod (an
-// attribute toggle) are all meaningless for a DACL, so the POSIX enforcement
-// below cannot restrict one there — Windows delegates to restrictLogDACL
-// (acl_windows.go), which replaces the file's DACL with a protected set
-// granting full access only to SYSTEM, Administrators and the account this
-// process runs as. The installer's ACL'd log DIRECTORY remains
-// defense-in-depth.
-func HardenSink(path string) (repaired bool, err error) {
+// OpenSink opens the configured log file with the verified provenance chain,
+// rotating it once it exceeds maxMB. With maxMB == 0 rotation is off and the
+// file is opened plainly. The returned writer must be closed by the caller;
+// repaired reports whether an existing file's permissions were tightened.
+func OpenSink(path string, maxMB, maxBackups, maxAgeDays int) (io.WriteCloser, bool, error) {
+	if maxMB > 0 {
+		r, repaired, err := NewRotatorChecked(path, maxMB, maxBackups, maxAgeDays)
+		if err != nil {
+			return nil, repaired, err
+		}
+		return r, repaired, nil
+	}
 	f, _, repaired, err := OpenFile(path)
 	if err != nil {
-		return false, err
+		return nil, repaired, err
 	}
-	if err := f.Close(); err != nil {
-		return repaired, err
-	}
-	return repaired, nil
+	return f, repaired, nil
 }

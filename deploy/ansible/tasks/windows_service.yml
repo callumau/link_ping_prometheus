@@ -30,7 +30,7 @@
     depend= Tcpip/W32Time
   changed_when: false
 
-- name: Configure failure recovery (restart after 5s, like main.go)
+- name: Configure failure recovery (restart after 5s, like serviceSpec())
   # -svc=install already sets OnFailure=restart/5s; restating it here is
   # idempotent and keeps the value visible in host state.
   ansible.windows.win_shell: >-

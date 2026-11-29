@@ -9,10 +9,10 @@ import (
 	"testing"
 )
 
-// TestNewRotatorRefusesSymlink pins the core invariant: the
+// TestNewRotatorCheckedRefusesSymlink pins the core invariant: the
 // rotating sink must never adopt a symlink planted at -log-file, because
 // rotation must not re-open the path by name without provenance checks.
-func TestNewRotatorRefusesSymlink(t *testing.T) {
+func TestNewRotatorCheckedRefusesSymlink(t *testing.T) {
 	dir := t.TempDir()
 	decoy := filepath.Join(dir, "decoy.log")
 	if err := os.WriteFile(decoy, nil, 0o600); err != nil {
@@ -22,7 +22,7 @@ func TestNewRotatorRefusesSymlink(t *testing.T) {
 	if err := os.Symlink(decoy, path); err != nil {
 		t.Fatal(err)
 	}
-	if r, err := NewRotator(path, 10, 5, 28); err == nil {
+	if r, _, err := NewRotatorChecked(path, 10, 5, 28); err == nil {
 		r.Close()
 		t.Fatal("a symlinked log path must be refused")
 	}
@@ -33,16 +33,16 @@ func TestNewRotatorRefusesSymlink(t *testing.T) {
 	}
 }
 
-// TestNewRotatorRefusesFIFO pins that a planted FIFO is refused before
+// TestNewRotatorCheckedRefusesFIFO pins that a planted FIFO is refused before
 // open(2): a reader-less FIFO would otherwise block the process during log
 // setup with no listener bound.
-func TestNewRotatorRefusesFIFO(t *testing.T) {
+func TestNewRotatorCheckedRefusesFIFO(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "agent.log")
 	if err := syscall.Mkfifo(path, 0o600); err != nil {
 		t.Skipf("mkfifo unavailable: %v", err)
 	}
-	if r, err := NewRotator(path, 10, 5, 28); err == nil {
+	if r, _, err := NewRotatorChecked(path, 10, 5, 28); err == nil {
 		r.Close()
 		t.Fatal("a FIFO log path must be refused")
 	}

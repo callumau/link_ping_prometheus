@@ -25,7 +25,8 @@
 # roughly NTP-synchronized.
 #
 # Restart=on-failure + RestartSec=5s mirrors the Windows service
-# hardening (SCM OnFailure=restart, 5s delay) in main.go serviceConfig().
+# hardening (SCM OnFailure=restart, 5s delay) in internal/service/service.go
+# serviceSpec().
 
 [Unit]
 Description=Link Ping Prometheus (UDP link monitor)

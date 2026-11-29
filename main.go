@@ -50,28 +50,15 @@ func main() {
 	var logRepaired bool
 	var logSink *logging.CountedWriter
 	if *f.LogFile != "" && (*f.Svc == "" || *f.Svc == "run") {
-		var fileSink io.Writer
-		if *f.LogMaxSize == 0 {
-			file, _, repaired, err := logging.OpenFile(*f.LogFile)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "open log file %q: %v\n", *f.LogFile, err)
-				os.Exit(1)
-			}
-			defer file.Close()
-			logRepaired = repaired
-			fileSink = file
-		} else {
-			rot, repaired, err := logging.NewRotatorChecked(*f.LogFile, *f.LogMaxSize, *f.LogMaxBackups, *f.LogMaxAge)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "open log file %q: %v\n", *f.LogFile, err)
-				os.Exit(1)
-			}
-			defer rot.Close()
-			logRepaired = repaired
-			fileSink = rot
+		sink, repaired, err := logging.OpenSink(*f.LogFile, *f.LogMaxSize, *f.LogMaxBackups, *f.LogMaxAge)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "open log file %q: %v\n", *f.LogFile, err)
+			os.Exit(1)
 		}
+		defer sink.Close()
+		logRepaired = repaired
 		// Wrap only the file sink before MultiWriter (stdout may be invalid under SCM).
-		logSink = logging.NewCountedWriter(fileSink)
+		logSink = logging.NewCountedWriter(sink)
 		logW = io.MultiWriter(logSink, os.Stdout)
 	}
 
@@ -82,11 +69,9 @@ func main() {
 		slog.SetDefault(slog.New(slog.NewTextHandler(logW, opts)))
 	}
 	if logRepaired {
-		slog.Warn("Log file had wider permissions; repaired to 0600", "path", *f.LogFile)
+		slog.Warn("Log file had wider permissions; permissions repaired", "path", *f.LogFile)
 	}
 
-	service.TraceMarker("main-post-logsetup")
-	service.TraceMarker("main-pre-svc")
 	if *f.Svc != "" {
 		service.Handle(*f.Svc, version, logSink)
 		return

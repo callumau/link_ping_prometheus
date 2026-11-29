@@ -765,7 +765,7 @@ func (s *udpServer) handlePacket(buf []byte, n int, raddr net.Addr) {
 	}
 	// Resolve the per-client metric handles last: exact allowlist IPs hit
 	// the pre-resolved map with no lock, while prefix matches go through
-	// the capped dynamic map (H1 cardinality guard).
+	// the capped dynamic map.
 	h, pre := s.handles[na]
 	if !pre {
 		res, resOK := s.dyn.resolve(na)

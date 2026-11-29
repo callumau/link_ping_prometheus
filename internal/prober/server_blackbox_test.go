@@ -898,7 +898,7 @@ func TestServer_CIDRAllowlist(t *testing.T) {
 // TestServer_ClientSeriesOverflow: prefix-matched clients resolve their
 // per-client metric series on demand up to MaxClientSeries; further
 // distinct sources are dropped with the client_overflow reason instead
-// of growing the label space (H1 cardinality guard).
+// of growing the label space.
 func TestServer_ClientSeriesOverflow(t *testing.T) {
 	prober.InitMetrics()
 	old := prober.MaxClientSeries

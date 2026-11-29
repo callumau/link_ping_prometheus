@@ -27,7 +27,7 @@ type Target struct {
 // is shutting down" (every series stops being exported) from "this loop was
 // cancelled for a restart" (kept-series restarts keep exporting while the
 // old loop unwinds). The distinction decides the clean-cancel exit
-// accounting — see the runEchoLoop exit defer.
+// accounting — see the echo loop exit defer.
 type runClientDoneKey struct{}
 
 func runClientShuttingDown(ctx context.Context) bool {
@@ -43,27 +43,6 @@ func runClientShuttingDown(ctx context.Context) bool {
 	default:
 		return false
 	}
-}
-
-// MarshalJSON encodes Interval/Timeout as duration strings (e.g. "500ms")
-// when non-zero, omitting them otherwise so the global config is used.
-func (t Target) MarshalJSON() ([]byte, error) {
-	type out struct {
-		Name     string  `json:"name"`
-		Address  string  `json:"address"`
-		Interval *string `json:"interval,omitempty"`
-		Timeout  *string `json:"timeout,omitempty"`
-	}
-	o := out{Name: t.Name, Address: t.Address}
-	if t.Interval != 0 {
-		s := t.Interval.String()
-		o.Interval = &s
-	}
-	if t.Timeout != 0 {
-		s := t.Timeout.String()
-		o.Timeout = &s
-	}
-	return json.Marshal(o)
 }
 
 // UnmarshalJSON decodes Interval/Timeout from duration strings (e.g. "500ms")
@@ -254,10 +233,6 @@ func newSupervisor(ctx context.Context, cfg Config) *supervisor {
 
 func (s *supervisor) logConfigWarnings() {
 	cfg := s.cfg
-	if len(cfg.Targets) > 1 {
-		slog.Warn("Multiple targets with address label - high cardinality if addresses vary widely")
-	}
-
 	slog.Info("Starting probing", "targets_count", len(cfg.Targets), "adaptive", cfg.Adaptive)
 
 	if !cfg.Adaptive && cfg.BaseTimeout < 200*time.Millisecond {
@@ -401,7 +376,7 @@ func (s *supervisor) releaseStraggler(name string) {
 // start spawns one probe loop. Every loop context carries the RunClient
 // root context's Done channel so its exit can distinguish "the process
 // is shutting down" from "this loop was cancelled for a restart" — the
-// distinction the runEchoLoop exit defer needs for its accounting.
+// distinction the echo loop exit defer needs for its accounting.
 func (s *supervisor) start(tg Target) {
 	tctx, cancel := context.WithCancel(context.WithValue(s.ctx, runClientDoneKey{}, s.ctx.Done()))
 	r := runningTarget{tg: tg, cancel: cancel, done: make(chan struct{})}

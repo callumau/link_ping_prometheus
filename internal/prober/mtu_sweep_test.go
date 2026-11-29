@@ -188,7 +188,7 @@ func TestMTUSweep_CancelOnFinalStepDoesNotPublishPartialMTU(t *testing.T) {
 }
 
 // TestMTUSweep_SeqDisjointFromMainLoop pins that MTU sweep sequences sit in the
-// upper half of uint64 so they never collide with runEchoLoop's 1..N sequences
+// upper half of uint64 so they never collide with the main loop's 1..N sequences
 // in echoDupGuard on Windows's coarse clock tick.
 func TestMTUSweep_SeqDisjointFromMainLoop(t *testing.T) {
 	InitMetrics()

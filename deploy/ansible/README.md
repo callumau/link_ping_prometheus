@@ -77,8 +77,9 @@ ansible-playbook -i inventory.yml playbook.yml --ask-vault-pass
     crash-loops it every 5s.
   - Copies the binary and creates the service with
     `link_ping_prometheus.exe <options> -svc=install`. That is the only path that
-    applies the hardened SCM config from `main.go`: `DelayedAutoStart`, the
-    load-bearing Tcpip/W32Time dependencies, and the OnFailure restart ladder.
+    applies the hardened SCM config from `internal/service/service.go`
+    (`serviceSpec()`): `DelayedAutoStart`, the load-bearing Tcpip/W32Time
+    dependencies, and the OnFailure restart ladder.
   - ACLs `C:\ProgramData\link_ping_prometheus\logs` to SYSTEM/Administrators and
     passes `-log-file=...\service.log` (stdout is discarded under the SCM).
   - Delivers secrets via the SCM `Environment` registry **value** (the

@@ -17,27 +17,27 @@ func testFIFO(t *testing.T, path string) {
 	}
 }
 
-func TestReadFileRefusesFIFOWithoutBlocking(t *testing.T) {
+func TestReadFileWithRefusesFIFOWithoutBlocking(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "targets.json")
 	testFIFO(t, path)
 
 	done := make(chan error, 1)
 	go func() {
-		_, _, err := ReadFile(path, 1<<20)
+		_, _, err := ReadFileWith(path, 1<<20, TrustOptions{})
 		done <- err
 	}()
 	select {
 	case err := <-done:
 		if err == nil {
-			t.Fatal("ReadFile adopted a FIFO")
+			t.Fatal("ReadFileWith adopted a FIFO")
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("ReadFile blocked on a reader-less FIFO instead of refusing it")
+		t.Fatal("ReadFileWith blocked on a reader-less FIFO instead of refusing it")
 	}
 }
 
-func TestReadFileRefusesSymlinkAndDirectory(t *testing.T) {
+func TestReadFileWithRefusesSymlinkAndDirectory(t *testing.T) {
 	dir := t.TempDir()
 	real := filepath.Join(dir, "real.json")
 	if err := os.WriteFile(real, []byte("[]"), 0o600); err != nil {
@@ -47,21 +47,21 @@ func TestReadFileRefusesSymlinkAndDirectory(t *testing.T) {
 	if err := os.Symlink(real, link); err != nil {
 		t.Skipf("cannot create symlink: %v", err)
 	}
-	if _, _, err := ReadFile(link, 1<<20); err == nil {
-		t.Fatal("ReadFile followed a symlink")
+	if _, _, err := ReadFileWith(link, 1<<20, TrustOptions{}); err == nil {
+		t.Fatal("ReadFileWith followed a symlink")
 	}
-	if _, _, err := ReadFile(dir, 1<<20); err == nil {
-		t.Fatal("ReadFile accepted a directory")
+	if _, _, err := ReadFileWith(dir, 1<<20, TrustOptions{}); err == nil {
+		t.Fatal("ReadFileWith accepted a directory")
 	}
 }
 
-func TestReadFileBoundsSize(t *testing.T) {
+func TestReadFileWithBoundsSize(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "big.json")
 	if err := os.WriteFile(path, make([]byte, 64), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := ReadFile(path, 16); err == nil {
-		t.Fatal("ReadFile accepted a file above its byte limit")
+	if _, _, err := ReadFileWith(path, 16, TrustOptions{}); err == nil {
+		t.Fatal("ReadFileWith accepted a file above its byte limit")
 	}
 }

@@ -14,9 +14,9 @@ import (
 func newTestRotator(t *testing.T, dir string, maxBytes int64, maxBackups int) (*Rotator, string) {
 	t.Helper()
 	path := filepath.Join(dir, "agent.log")
-	r, err := NewRotator(path, 1, maxBackups, 0)
+	r, _, err := NewRotatorChecked(path, 1, maxBackups, 0)
 	if err != nil {
-		t.Fatalf("NewRotator: %v", err)
+		t.Fatalf("NewRotatorChecked: %v", err)
 	}
 	r.maxBytes = maxBytes
 	base := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -77,9 +77,9 @@ func TestNewRotatorRepairsExistingMode(t *testing.T) {
 	if err := os.WriteFile(path, []byte("old\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	r, err := NewRotator(path, 10, 5, 28)
+	r, _, err := NewRotatorChecked(path, 10, 5, 28)
 	if err != nil {
-		t.Fatalf("NewRotator: %v", err)
+		t.Fatalf("NewRotatorChecked: %v", err)
 	}
 	defer r.Close()
 	verifyLogFileHardened(t, path)

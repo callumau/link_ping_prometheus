@@ -37,13 +37,6 @@ type Rotator struct {
 	renameFn func(oldpath, newpath string) error
 }
 
-// NewRotator opens (creating if needed) the log path with the verified
-// chain and returns a writer that rotates it.
-func NewRotator(path string, maxMB, maxBackups, maxAgeDays int) (*Rotator, error) {
-	r, _, err := NewRotatorChecked(path, maxMB, maxBackups, maxAgeDays)
-	return r, err
-}
-
 // NewRotatorChecked opens (creating if needed) the log path with the
 // verified chain, reporting whether an existing file's permissions were repaired.
 func NewRotatorChecked(path string, maxMB, maxBackups, maxAgeDays int) (*Rotator, bool, error) {

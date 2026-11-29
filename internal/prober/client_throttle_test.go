@@ -203,7 +203,7 @@ func TestEchoLoop_PendingWindowThrottleSkipsSends(t *testing.T) {
 	}
 }
 
-// TestResponseBufferCapacity pins the respCh sizing rule (audit fix): a
+// TestResponseBufferCapacity pins the respCh sizing rule: a
 // static pair sizes from timeout/interval clamped 100..maxPendingWindow,
 // while -adaptive pins the channel to maxPendingWindow because the
 // applied RTO (floor max(200ms, 2*SRTT)) is unbounded above and can

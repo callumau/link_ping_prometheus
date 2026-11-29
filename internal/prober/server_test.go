@@ -94,8 +94,8 @@ func TestEchoFrameKey(t *testing.T) {
 	}
 }
 
-// TestSkewReplayedBoundary pins the replay-window comparison exactly
-// (audit finding): strict > / < against ±maxReplayWindow — a frame whose
+// TestSkewReplayedBoundary pins the replay-window comparison exactly:
+// strict > / < against ±maxReplayWindow — a frame whose
 // skew is exactly at the window edge is a live probe. A rewrite to >=
 // would reject edge-exact frames; this test cannot pass either way, so
 // both semantics are pinned by their negation cases below.

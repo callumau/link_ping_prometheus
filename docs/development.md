@@ -17,7 +17,7 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o build/link_ping_prometheus.e
 ```sh
 go test -count=1 ./...          # full suite (~2 min; CI also runs it under -race)
 go vet ./...
-SOAK_SECONDS=600 go test -count=1 -timeout 15m -run TestSoakMemory -v ./test/
+SOAK_SECONDS=600 go test -count=1 -timeout 15m -run TestSoakMemory -v ./internal/prober/
 ```
 
 The soak test is opt-in; `-timeout` is mandatory because the default 10m expires
@@ -28,13 +28,15 @@ diagnostic; for a deployment left running for days see the
 The test layout follows Go ecosystem convention, as in prometheus/client_golang
 and windows_exporter:
 
-- Unit tests live beside the code they exercise. `main_test.go` is split by
-  concern: `service_lifecycle_test.go`, `flags_test.go`,
-  `http_endpoints_test.go`, `scavenger_test.go`, `rules_test.go`,
-  `logsink_test.go`. The prober's tests sit in `internal/prober/*_test.go`.
-- The integration suite lives in `test/` (`package prober_test`, one file per
-  behavior — accuracy, jitter, reload, payload, HMAC coverage, MTU, server — with
-  shared fixtures in `helpers_test.go` and the opt-in `soak_test.go`).
+- Unit tests live beside the code they exercise, package by package under
+  `internal/`. The root `*_test.go` files pin the deployment contract
+  (`deployment_hardening_test.go`) and the README flags table, alert rules and
+  Grafana dashboard (`rules_test.go`).
+- The behavioral suite also lives in `internal/prober/` (`package prober_test`,
+  real UDP on `127.0.0.1`, one file per behavior — accuracy, jitter, reload,
+  payload, HMAC coverage, MTU, server — with shared fixtures in
+  `helpers_test.go`/`blackbox_helpers_test.go` and the opt-in `soak_test.go`).
+  End-to-end service/installer tests live in `test/e2e/`.
 
 Both suites run in CI. The Windows-only behavioral tests (winsock errno
 classification, DF socket options, log-DACL hardening) execute natively in the
@@ -61,18 +63,35 @@ page.
 ## Code Structure
 
 ```text
-main.go                     — CLI entry, flags, main(), run/runModes
-config.go                   — startup checks, buildConfig, source/allowlist resolution, ignored-flag warnings
-metrics_server.go           — /metrics, /readyz, TLS cert reload, scrape concurrency cap
-service.go                  — Windows SCM lifecycle, install args, service runner
-scavenger.go                — heap scavenger and its validation
-logsink.go                  — log sink write-failure watcher and event-log bridge
-main_test.go                — lifecycle race, auth/TLS flag validation tests
-main_metrics_test.go        — /metrics body decoding (gzip on/off)
+main.go                     — CLI entry: flags, log sink setup, service/foreground dispatch
+deployment_hardening_test.go — installer/deploy artifacts pinned to the service hardening
+rules_test.go               — README flags table, alert rules, dashboard lint
+internal/config/
+  flags.go                  — flag registration and validation
+  config.go                 — startup checks, prober config, source/allowlist/metrics-auth resolution
+internal/filetrust/
+  filetrust.go              — trusted file reads (Lstat, O_NOFOLLOW, owner/mode, size bound)
+  dacl.go                   — Windows DACL trust options and verification
+  windows.go / other.go     — per-OS open and DACL hooks
+internal/httpserver/
+  server.go                 — /metrics, /readyz, scrape concurrency cap
+  auth.go                   — Basic auth
+  cert_reloader.go          — TLS certificate hot reload
+internal/logging/
+  sink.go                   — log sink open (OpenSink) and write-failure watcher
+  rotator.go                — in-process rotating writer plus the verified open chain (OpenFile)
+  open_*.go / acl_*.go      — per-OS open and DACL hooks
+internal/service/
+  service.go                — service install/run dispatch, install-time validation
+  manager_windows.go        — Windows SCM lifecycle, install args, service runner
+  manager_linux.go / manager_darwin.go — systemd / launchd lifecycle
+  scavenger.go              — heap scavenger and its validation
 internal/prober/
   prober.go                 — Config, protocol constants, HMAC helpers, pending-window cap
   adaptive.go               — RFC 6298 RTO estimation (AdaptiveStats)
-  client.go                 — Target, LoadTargets, RunClient, UDP probe loop
+  supervisor.go             — Target, LoadTargets, RunClient, hot reload
+  client.go                 — per-target UDP probe loop (echo loop, reader, state)
+  wire.go                   — frame encode/parse and HMAC-SHA256 helpers
   server.go                 — UDP echo responder, allowlist, rate limits, client series
   metrics.go                — Prometheus metric vars, InitMetrics, MetricsAuth
   status.go                 — /status registry (target snapshots + process memory)
@@ -99,24 +118,13 @@ internal/prober/
   dscp_test.go              — DSCP socket option
   validate_dscp_test.go     — DSCP range validation
   bench_test.go             — resolve-once vs per-event label lookup, payload fill, allowlist
-test/
-  helpers_test.go           — Test utilities (metric inspectors, UDP echo server)
-  adaptive_test.go          — AdaptiveStats logic and jitter adaptation
-  validation_test.go        — LoadTargets, target parsing, Config validation
-  server_test.go            — Server garbage handling, rate limits, allowlist, eviction
-  client_test.go            — Robustness: loss, latency, corruption, spoofing, stalls, duplicates
-  metrics_test.go           — Basic auth handler, metric seeding
-  integration_test.go       — Multi-target, server dropout, stress (10 targets)
-  accuracy_test.go          — Balance invariant, bucket placement, jitter ceiling, loss deadline
-  precision_test.go         — Exact analytic assertions (RTO floor, jitter convergence)
-  jitter_test.go            — RFC 3550 convergence, reset on gap, rebuild
-  mtu_test.go               — Path-MTU sweep and its separate counter namespace
-  hmac_coverage_test.go     — Server dual-accept rule + client wire bytes per coverage
-  payload_test.go           — Corruption detection, counted apart from loss
-  reload_test.go            — Hot reload: purge removed, keep changed, /status parity
-  status_test.go            — Live /status snapshot contents, process object, cache
-  timeout_override_test.go  — Per-target interval/timeout overrides
-  soak_test.go              — Opt-in memory/goroutine soak (SOAK_SECONDS)
+test/e2e/
+  e2e_main_test.go          — Opt-in end-to-end harness (LPP_E2E_* gates)
+  service_windows_test.go   — SCM install/start/stop lifecycle, credential env delivery
+  credential_windows_test.go — Service-environment credential delivery
+  service_linux_test.go     — systemd install/start/stop lifecycle
+  console_test.go           — Foreground console smoke run
+  deploy_windows_test.go / deploy_linux_test.go — Installer script and unit checks
 ```
 
 ## Contributing

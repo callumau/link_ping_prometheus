@@ -236,7 +236,7 @@ func sweepOnce(ctx context.Context, conn net.Conn, cfg Config, m targetMetrics, 
 	headerSize := probeHeaderSize(cfg.EchoSecret)
 	buf := make([]byte, headerSize+MaxPayloadBytes)
 	// Start in the upper half of uint64 so MTU sweep sequences never collide
-	// with runEchoLoop's 1..N sequences in echoDupGuard when both fire within
+	// with the main loop's 1..N sequences in echoDupGuard when both fire within
 	// the same Windows clock-quantization tick.
 	const mtuSeqBase uint64 = 1 << 63
 	seq := mtuSeqBase

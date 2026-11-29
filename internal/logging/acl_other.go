@@ -7,9 +7,9 @@ import (
 	"os"
 )
 
-// restrictLogDACL is the Windows-only part of HardenSink (see
+// restrictLogDACL is the Windows-only part of OpenFile (see
 // acl_windows.go). On unix, log confidentiality is enforced by the POSIX
-// perm bits HardenSink repairs; the hook is a no-op there. OpenFile
+// perm bits OpenFile repairs; the hook is a no-op there. OpenFile
 // gates the call on runtime.GOOS, but the symbol must exist on every
 // platform that compiles package logging.
 func restrictLogDACL(_ *os.File) (changed bool, err error) {

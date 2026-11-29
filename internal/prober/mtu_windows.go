@@ -17,7 +17,7 @@ import (
 // while suppressing fragmentation — the same observable behavior our
 // sweep needs ("no echo at size N = the path does not survive N").
 //
-// Value audit (round-2 review): both slots being 14 is CORRECT, not a
+// Both slots being 14 is CORRECT, not a
 // copy-paste bug — unlike the other OSes (Linux/BSD v6 = 62, AIX = 45,
 // Solaris = 33), the Windows SDK's shared/IPPROTO_IPV6 option block
 // defines IPV6_DONTFRAG = 14 in ws2ipdef.h, mirroring (x86) the v4 slot:

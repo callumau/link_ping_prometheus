@@ -47,12 +47,6 @@ func VerifyExistingRegular(path string, maxBytes int64, open func(string) (*os.F
 	return f, fi, nil
 }
 
-// ReadFile reads an operator-supplied file using default trust checks (regular,
-// non-symlink, SameFile, trusted owner, bounded size).
-func ReadFile(path string, maxBytes int64) ([]byte, os.FileInfo, error) {
-	return ReadFileWith(path, maxBytes, TrustOptions{})
-}
-
 // ReadFileWith reads an operator-supplied file enforcing TrustOptions (Windows
 // DACL read/write restrictions) in addition to the standard provenance chain.
 func ReadFileWith(path string, maxBytes int64, opts TrustOptions) ([]byte, os.FileInfo, error) {

@@ -57,7 +57,7 @@ func Register(fs *flag.FlagSet) *Flags {
 		JSONLogs:             fs.Bool("json-logs", false, "Log in JSON format"),
 		LogFile:              fs.String("log-file", "", "Log: append logs to this file in addition to stdout (stdout is discarded under the Windows service)"),
 		LogMaxSize:           fs.Int("log-file-max-mb", 10, "Log: max size in MB before rotation (0 disables rotation; requires -log-file)"),
-		LogMaxBackups:        fs.Int("log-file-max-backups", 5, "Log: max rotated files to keep (requires -log-file)"),
+		LogMaxBackups:        fs.Int("log-file-max-backups", 5, "Log: max rotated files to keep, 0 keeps all (requires -log-file)"),
 		LogMaxAge:            fs.Int("log-file-max-age", 28, "Log: max days to keep rotated files (requires -log-file)"),
 		Adaptive:             fs.Bool("adaptive", true, "Client: Use adaptive timeout based on link quality (RFC 6298)"),
 		BaseInterval:         fs.Duration("interval", 500*time.Millisecond, "Client: Probe interval"),

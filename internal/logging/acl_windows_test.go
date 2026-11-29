@@ -250,7 +250,7 @@ func TestReapplyLogDACL_AfterRotation(t *testing.T) {
 	dir := t.TempDir()
 	path := dir + `\agent.log`
 	rotated := dir + `\agent.rot`
-	if _, err := HardenSink(path); err != nil {
+	if _, err := openAndClose(path); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Rename(path, rotated); err != nil {

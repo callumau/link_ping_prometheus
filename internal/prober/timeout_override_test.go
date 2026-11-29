@@ -18,7 +18,7 @@ import (
 // cannot delay B's replies (udpEcho handlers run serially).
 //
 // The slow echo must sleep LONGER than the 500ms probe interval, not merely
-// longer than the 100ms timeout: runEchoLoop drains buffered responses
+// longer than the 100ms timeout: the echo loop drains buffered responses
 // before the per-tick timeout sweep, so a reply landing inside the interval
 // is accepted as an RTT sample even when it outran the timeout. Only a reply
 // arriving after the tick that already timed the probe out is discarded.

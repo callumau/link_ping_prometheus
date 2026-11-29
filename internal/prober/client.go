@@ -74,7 +74,7 @@ func newTargetMetrics(source string, t Target) targetMetrics {
 }
 
 // emitTargetStatus writes the /status snapshot for one target. It is the
-// single definition of the snapshot shape, shared by runEchoLoop's
+// single definition of the snapshot shape, shared by the echo loop's
 // per-interval refresh and the link_up transitions that happen OUTSIDE that
 // refresh (persistent write failures, reader death, panic restart). Without
 // the out-of-band emissions /status reports link_up:true for up to a full
@@ -217,12 +217,12 @@ func isPeerUnreachable(err error) bool {
 	return false
 }
 
-// errReconnect is a sentinel returned by runEchoLoop to request a socket
+// errReconnect is a sentinel returned by the echo loop to request a socket
 // re-dial (DNS re-resolution) once ReconnectInterval has elapsed. It is
 // not a panic and is returned only when no probes are in flight.
 var errReconnect = errors.New("periodic reconnect")
 
-// errReaderDead is returned by runEchoLoop when its reader goroutine has
+// errReaderDead is returned by the echo loop when its reader goroutine has
 // died: with nobody reading the socket every probe is a guaranteed
 // timeout, so the caller re-dials immediately instead of probing a socket
 // whose responses are silently discarded.
@@ -275,19 +275,17 @@ type probeLoopState struct {
 // outage at startup — is retried rather than killing the target.
 func probeTarget(ctx context.Context, t Target, cfg Config) {
 	// Per-target overrides: Interval/Timeout 0 means use global.
-	effectiveCfg := cfg
 	if t.Interval != 0 {
-		effectiveCfg.BaseInterval = t.Interval
+		cfg.BaseInterval = t.Interval
 	}
 	if t.Timeout != 0 {
-		effectiveCfg.BaseTimeout = t.Timeout
+		cfg.BaseTimeout = t.Timeout
 	}
 	logger := slog.With("target", t.Name, "address", t.Address)
-	stats := NewAdaptiveStats(effectiveCfg.BaseTimeout)
+	stats := NewAdaptiveStats(cfg.BaseTimeout)
 	m := newTargetMetrics(cfg.Source, t)
 	m.status = cfg.Status
 	state := &probeLoopState{}
-	cfg = effectiveCfg
 	if cfg.MTUSweep > 0 {
 		// Own socket and counter namespace: MTU probing stays outside the
 		// main loss balance entirely. The sweep goroutine is TRACKED: the
@@ -368,14 +366,14 @@ func probeTarget(ctx context.Context, t Target, cfg Config) {
 			}
 		}
 
-		// runEchoLoop recovers panics and returns them as errors; a
+		// The echo loop recovers panics and returns them as errors; a
 		// panic is per-event corruption, not a link condition, so the
 		// target keeps probing rather than dying with frozen series
 		// (stale counters make loss rate() queries go NaN). RTO state and
 		// jitter survive the restart; link_up is dropped to 0 while the
 		// restart pause leaves nothing probing. The pause bounds a
 		// panic-storm cycle.
-		err = runEchoLoop(ctx, conn, cfg, stats, m, state, logger)
+		err = newEchoLoop(ctx, conn, cfg, stats, m, state, logger).run()
 		if err == nil || ctx.Err() != nil {
 			return // clean context cancellation
 		}
@@ -406,7 +404,7 @@ func probeTarget(ctx context.Context, t Target, cfg Config) {
 		m.linkUp.Set(0)
 		state.linkUp = false
 		// Re-emit /status now that link_up dropped: the per-interval snapshot
-		// lives inside runEchoLoop, which just exited, so without this /status
+		// lives inside the echo loop, which just exited, so without this /status
 		// would keep reporting link_up:true through the restart pause. Also
 		// zero socketStart so /readyz does not stay ready during the pause.
 		state.socketStart = time.Time{}
@@ -529,7 +527,7 @@ func newEchoLoop(
 	}
 }
 
-// runEchoLoop is the core UDP probe loop for a single target.
+// run runs the core UDP probe loop for a single target.
 //
 // At each interval it:
 //  1. Drains buffered responses and matches them against pending sequence
@@ -550,18 +548,6 @@ func newEchoLoop(
 //
 // Loss is exact: UDP has no retransmission, so a probe without an echo
 // within the RTO is genuinely lost on the wire.
-func runEchoLoop(
-	ctx context.Context,
-	conn net.Conn,
-	cfg Config,
-	stats *AdaptiveStats,
-	m targetMetrics,
-	state *probeLoopState,
-	logger *slog.Logger,
-) error {
-	return newEchoLoop(ctx, conn, cfg, stats, m, state, logger).run()
-}
-
 func (l *echoLoop) run() (retErr error) {
 	// loopDone stops the cancel-watcher goroutine on normal exit; closing
 	// conn on ctx.Done() unblocks a stalled conn.Write immediately.
@@ -801,7 +787,7 @@ func (l *echoLoop) runReader() {
 		// respCh is sized to the pending-window cap, so a non-blocking
 		// send has room on every realistic path; the blocking fallback
 		// exists only for the pathological full-channel case, where the
-		// done/ctx branches still bound the reader (MED-2 audit fix).
+		// done/ctx branches still bound the reader.
 		select {
 		case l.respCh <- resp:
 		default:
@@ -946,7 +932,9 @@ func (l *echoLoop) sweepTimeouts(now time.Time, timeout time.Duration) {
 		l.stats.Backoff()
 	}
 
-	// S6: shrink pending map after stall to avoid retaining high-water capacity for lifetime of runEchoLoop (5m). Only reallocates when map was large (>512) and has now drained.
+	// Shrink the pending map after a stall so its high-water capacity is not
+	// retained for the lifetime of the loop. Only reallocates when the map was
+	// large (>512) and has now drained.
 	if len(l.pending) > l.pendingHighWater {
 		l.pendingHighWater = len(l.pending)
 	} else if len(l.pending) == 0 && l.pendingHighWater > 512 {

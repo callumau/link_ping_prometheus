@@ -126,11 +126,21 @@ func TestWatchSinkReportsToStderr(t *testing.T) {
 	}
 }
 
+// openAndClose runs startup's verified open chain and closes the descriptor:
+// the tests only observe whether the provenance check and mode repair succeeded.
+func openAndClose(path string) (bool, error) {
+	f, _, repaired, err := OpenFile(path)
+	if err != nil {
+		return repaired, err
+	}
+	return repaired, f.Close()
+}
+
 func TestHardenLogSink(t *testing.T) {
 	t.Run("creates missing file at 0600", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "agent.log")
-		if _, err := HardenSink(path); err != nil {
-			t.Fatalf("HardenSink: %v", err)
+		if _, err := openAndClose(path); err != nil {
+			t.Fatalf("OpenFile: %v", err)
 		}
 		if runtime.GOOS == "windows" {
 			verifyLogDACLRestricted(t, path)
@@ -150,9 +160,9 @@ func TestHardenLogSink(t *testing.T) {
 		if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
 			t.Fatalf("seed file: %v", err)
 		}
-		repaired, err := HardenSink(path)
+		repaired, err := openAndClose(path)
 		if err != nil {
-			t.Fatalf("HardenSink: %v", err)
+			t.Fatalf("OpenFile: %v", err)
 		}
 		if !repaired {
 			t.Error("repaired = false, want true")
@@ -179,12 +189,12 @@ func TestHardenLogSink(t *testing.T) {
 			t.Fatalf("seed file: %v", err)
 		}
 		if runtime.GOOS == "windows" {
-			if _, err := HardenSink(path); err != nil {
-				t.Fatalf("pre-limit HardenSink: %v", err)
+			if _, err := openAndClose(path); err != nil {
+				t.Fatalf("pre-limit OpenFile: %v", err)
 			}
-			repaired, err := HardenSink(path)
+			repaired, err := openAndClose(path)
 			if err != nil {
-				t.Fatalf("HardenSink: %v", err)
+				t.Fatalf("OpenFile: %v", err)
 			}
 			if repaired {
 				t.Error("repaired = true for an already-restricted DACL")
@@ -193,9 +203,9 @@ func TestHardenLogSink(t *testing.T) {
 			verifyLogDACLRestricted(t, path)
 			return
 		}
-		repaired, err := HardenSink(path)
+		repaired, err := openAndClose(path)
 		if err != nil {
-			t.Fatalf("HardenSink: %v", err)
+			t.Fatalf("OpenFile: %v", err)
 		}
 		if repaired {
 			t.Error("repaired = true for an already-0600 file")
@@ -212,9 +222,9 @@ func TestHardenLogSink(t *testing.T) {
 		if err := os.Symlink(target, path); err != nil {
 			t.Skipf("symlink not supported here: %v", err)
 		}
-		_, err := HardenSink(path)
+		_, err := openAndClose(path)
 		if err == nil {
-			t.Fatal("HardenSink accepted a symlinked log path")
+			t.Fatal("OpenFile accepted a symlinked log path")
 		}
 		if !strings.Contains(err.Error(), "symlink") {
 			t.Errorf("error does not mention symlink: %v", err)

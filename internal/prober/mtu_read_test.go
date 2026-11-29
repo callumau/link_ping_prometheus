@@ -302,7 +302,7 @@ func (c *fakeDatagramConn) Read(p []byte) (int, error) {
 	return 25, nil
 }
 
-// TestReadEchoCancellationBoundedByDatagramStream pins the audit fix: a
+// TestReadEchoCancellationBoundedByDatagramStream pins that a
 // foreign-datagram stream that never lets a read arm expire must not
 // defer cancellation to the whole applied RTO — the ctx checkpoint on
 // every received datagram bounds the exit:border one arm plus a read.

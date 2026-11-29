@@ -13,7 +13,7 @@ import (
 	"link_ping_prometheus/internal/prober"
 )
 
-// Server dual-accept rule for HMAC tag coverage (round-2 audit): a server
+// Server dual-accept rule for HMAC tag coverage: a server
 // running -echo-secret accepts a payload frame tagged EITHER over the
 // 24-byte header (v0.7 clients) or over header+payload with the tag slot
 // skipped (clients on -hmac-coverage=full-frame). The bare 32-byte frame
