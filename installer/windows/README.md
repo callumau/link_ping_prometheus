@@ -21,7 +21,7 @@ non-zero if the service is stuck.
    Windows service-persistence attack.
 3. Creates an ACL-hardened log directory
    (`C:\ProgramData\link_ping_prometheus\logs`). The agent hardens the log
-   **file** itself as well: at startup, `hardenLogSink` replaces the file's DACL
+   **file** itself as well: at startup, `logging.OpenFile` replaces the file's DACL
    with a protected set granting full access only to `SYSTEM`, `Administrators`
    and the account the agent runs as.
 

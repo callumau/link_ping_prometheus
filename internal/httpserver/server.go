@@ -257,6 +257,12 @@ type Config struct {
 // lazily so a bind failure reaches the caller as an error and aborts
 // startup.
 func Start(cfg Config) (*http.Server, <-chan struct{}, error) {
+	// /status and /readyz dereference the registry; a nil one would only
+	// surface as a panic in the handler goroutine on the first request, so
+	// refuse it at the startup boundary instead.
+	if cfg.Status == nil {
+		return nil, nil, errors.New("metrics server: nil status registry")
+	}
 	// Resolve the TLS pair BEFORE binding: a cert that cannot be loaded must
 	// abort startup without leaving a bound port behind it.
 	var tlsCfg *tls.Config

@@ -5,6 +5,8 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/binary"
+	"fmt"
+	"slices"
 	"testing"
 )
 
@@ -86,6 +88,59 @@ func TestBuildProbeFrame_WireLayout(t *testing.T) {
 			copy(want[:], m.Sum(nil)[:8])
 			if !hmac.Equal(want[:], buf[24:32]) {
 				t.Fatalf("tag = %x, want %x (coverage %v, payload %d)", buf[24:32], want, tc.coverage, tc.payload)
+			}
+		})
+	}
+}
+
+// TestFillPayload_NonMultipleOf8Lengths pins the trailing-block path of
+// fillPayload. The fast path stores whole 8-byte blocks, so a length that is
+// not a multiple of 8 falls through to the low-bytes tail — the branch a
+// refactor of the block loop can silently break while every 64/1400-byte
+// test still passes. 1 and 7 are shorter than one block (the tail takes every
+// byte), 9 is one block plus one, 1399 is the maximum payload minus one.
+// Each case must be deterministic, a prefix of the longer stream for the same
+// (seq, ts), and survive the frame layout unchanged.
+func TestFillPayload_NonMultipleOf8Lengths(t *testing.T) {
+	seq := uint64(0x0123456789abcdef)
+	ts := uint64(1727000000123456789)
+	full := make([]byte, MaxPayloadBytes)
+	fillPayload(full, seq, ts)
+
+	for _, n := range []int{1, 7, 9, 1399} {
+		t.Run(fmt.Sprintf("len_%d", n), func(t *testing.T) {
+			got := make([]byte, n)
+			fillPayload(got, seq, ts)
+
+			again := make([]byte, n)
+			fillPayload(again, seq, ts)
+			if !bytes.Equal(got, again) {
+				t.Fatalf("fillPayload must be deterministic at %d bytes: %x vs %x", n, got, again)
+			}
+			if !slices.ContainsFunc(got, func(b byte) bool { return b != 0 }) {
+				t.Fatal("fillPayload left the buffer zeroed")
+			}
+			// Generation must not depend on how many bytes were asked for:
+			// the stream is a prefix of the full payload for the same key.
+			if !bytes.Equal(got, full[:n]) {
+				t.Fatalf("%d-byte payload is not a prefix of the %d-byte stream: got %x, want %x",
+					n, len(full), got, full[:n])
+			}
+
+			// Round trip through the wire layout: build a frame, read the
+			// payload back at the header boundary, and check the header the
+			// parser reads carries what was built.
+			buf := make([]byte, PayloadSize+n)
+			buildProbeFrame(buf, seq, ts, n, nil, HMACHeaderCoverage)
+			if gotSeq := binary.LittleEndian.Uint64(buf[8:16]); gotSeq != seq {
+				t.Fatalf("seq round trip = %d, want %d", gotSeq, seq)
+			}
+			if gotTS := binary.LittleEndian.Uint64(buf[16:24]); gotTS != ts {
+				t.Fatalf("ts round trip = %d, want %d", gotTS, ts)
+			}
+			if !bytes.Equal(buf[PayloadSize:], got) {
+				t.Fatalf("payload round trip at offset %d: got %x, want %x",
+					PayloadSize, buf[PayloadSize:], got)
 			}
 		})
 	}

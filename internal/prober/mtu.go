@@ -129,9 +129,13 @@ func runMTUSweep(ctx context.Context, t Target, cfg Config, m targetMetrics, sta
 			state.pathMTU.Store(frame)
 		}
 		// A failed sweep (link down, DF-blocked, or a socket that errored
-		// mid-sweep) retires the socket so the next tick re-dials; a healthy
-		// sweep keeps it. A cancelled sweep is retired by the watcher.
-		if !ok {
+		// mid-sweep) retires the socket so the next tick re-dials. So does a
+		// sweep that converged BELOW the full probe size: a DF send that hit
+		// EMSGSIZE leaves the kernel's error state (PMTU/ICMP) latched on
+		// this 5-tuple, and a persistent socket would replay it onto the next
+		// sweep's probes. Only a healthy full-size sweep keeps the socket. A
+		// cancelled sweep is retired by the watcher.
+		if !ok || largest < MaxPayloadBytes {
 			retire()
 		}
 		if ctx.Err() != nil {

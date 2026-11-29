@@ -111,8 +111,9 @@ func (s *supervisor) markStraggler(name string, r runningTarget) {
 		// wake-up could leave this name permanently unprobed if its exit
 		// raced the supervisor's apply. The channel buffers one value, so
 		// with two stragglers one sender is briefly parked until the
-		// supervisor returns to its select (which it always does: apply is
-		// bounded by stragglerStopTimeout per target).
+		// supervisor returns to its select (which it always does: apply
+		// joins every cancelled loop under ONE shared stragglerStopTimeout
+		// budget — see joinStopped).
 		select {
 		case s.freed <- name:
 		case <-s.ctx.Done():

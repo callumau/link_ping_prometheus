@@ -119,7 +119,7 @@ func FilterSelfTargets(targets []Target, source string) []Target {
 // (1000) entries. Target names must be unique: they are Prometheus label
 // values, and duplicates would produce ambiguous metric series.
 //
-// The same trust checks hardenLogSink applies to the log sink apply here: the
+// The same trust checks logging.OpenFile applies to the log sink apply here: the
 // targets file steers where probes go (a redirected address turns the monitor
 // into an oracle for another host) and can blank the set outright (the empty
 // array stops all probing). A symlink or a group/world-writable file therefore
@@ -134,7 +134,7 @@ func LoadTargets(path string) ([]Target, error) {
 		// 0644/0604/0620 stay accepted (readable is not the risk — writing
 		// is); group- or world-WRITABLE is not. os.Stat always reports 0666
 		// on Windows, so the perm-bit check is meaningless there (the log
-		// sink's hardenLogSink makes the same exemption and relies on the
+		// sink's logging.OpenFile makes the same exemption and relies on the
 		// file's DACL instead).
 		return nil, fmt.Errorf("targets file %q is group/world-writable (mode %04o): another local user could redirect or blank the probe set; fix with: chmod o-w,g-w %s (0600 is recommended)",
 			path, info.Mode().Perm(), path)

@@ -663,7 +663,7 @@ func TestLoadTargets_RefusesUntrustedFiles(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		// os.Stat always reports 0666 on Windows, so its perm bits carry no
 		// information and LoadTargets skips the check there (the same
-		// exemption hardenLogSink makes; the file's DACL is the control).
+		// exemption logging.OpenFile makes; the file's DACL is the control).
 		if err := os.Chmod(path, 0o666); err != nil {
 			t.Fatal(err)
 		}
