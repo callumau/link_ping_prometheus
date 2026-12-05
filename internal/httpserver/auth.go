@@ -23,15 +23,23 @@ func MetricsAuth(user, pass string, next http.Handler) http.Handler {
 	uhRef, phRef := sha256.Sum256([]byte(user)), sha256.Sum256([]byte(pass))
 	// lastAuthLog throttles the failure warning to once per minute: an
 	// unauthenticated scanner must not be able to flood the log. The
-	// counter still records every failure.
+	// counter still records every failure. It stores elapsed nanoseconds
+	// SINCE epoch (monotonic), never a wall-clock reading: a clock step
+	// backwards would otherwise suppress every warning until the step was
+	// repaid, and a step forwards would let a burst through.
 	var lastAuthLog atomic.Int64
+	// Measured from handler creation, not from the zero time.
+	epoch := time.Now()
+	// Seeded one full window in the past so the FIRST failure always logs
+	// immediately, however soon after startup it arrives.
+	lastAuthLog.Store(-int64(time.Minute))
 	const (
 		authFailWindow   = time.Minute
 		authFailBurstMax = 60
 		authFailTableCap = 1024
 	)
 	type failBucket struct {
-		windowStart int64
+		windowStart time.Time
 		count       int
 	}
 	var failMu sync.Mutex
@@ -44,8 +52,9 @@ func MetricsAuth(user, pass string, next http.Handler) http.Handler {
 		uh, ph := sha256.Sum256([]byte(u)), sha256.Sum256([]byte(p))
 		if !ok || subtle.ConstantTimeCompare(uh[:], uhRef[:]) != 1 || subtle.ConstantTimeCompare(ph[:], phRef[:]) != 1 {
 			prober.MetricsAuthFailures.Inc()
-			now := time.Now().UnixNano()
-			if last := lastAuthLog.Load(); now-last >= int64(time.Minute) && lastAuthLog.CompareAndSwap(last, now) {
+			now := time.Now()
+			elapsed := int64(now.Sub(epoch))
+			if last := lastAuthLog.Load(); elapsed-last >= int64(time.Minute) && lastAuthLog.CompareAndSwap(last, elapsed) {
 				slog.Warn("metrics auth failed (further failures logged at most once per minute)", "remote", r.RemoteAddr)
 			}
 			host := r.RemoteAddr
@@ -58,7 +67,7 @@ func MetricsAuth(user, pass string, next http.Handler) http.Handler {
 			if !exists && len(failMap) >= authFailTableCap {
 				clear(failMap)
 			}
-			if !exists || now-b.windowStart >= int64(authFailWindow) {
+			if !exists || now.Sub(b.windowStart) >= authFailWindow {
 				b = failBucket{windowStart: now, count: 1}
 			} else {
 				b.count++

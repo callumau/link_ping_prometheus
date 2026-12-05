@@ -139,6 +139,35 @@ func TestReadEcho_SkipsForeignAndOtherSizedDatagrams(t *testing.T) {
 	}
 }
 
+// TestReadEcho_RejectsOversizedFrame pins that a datagram LONGER than the
+// awaited frame is skipped rather than accepted as a truncated match. The
+// sweep's read buffer used to be exactly headerSize+MaxPayloadBytes, so a full
+// size probe echo with even one trailing byte was cut to the expected size on
+// read (UDP discards what does not fit), passing the n == size gate: a
+// truncated datagram authenticated as a healthy full-size path, steering
+// path_mtu_bytes to a frame the path does not actually carry. The buffer must
+// be MaxDatagramSize so the length check sees the real length.
+func TestReadEcho_RejectsOversizedFrame(t *testing.T) {
+	const wantSeq = uint64(11)
+	wantSize := PayloadSize + MaxPayloadBytes
+	wantTS := uint64(1727000000112233445)
+	deadline := time.Now().Add(time.Second)
+
+	// A valid frame of exactly wantSize bytes with one extra trailing byte:
+	// every identity check (magic, sequence, echoed timestamp) matches.
+	oversized := append(dfFrameFull(wantSeq, wantTS, wantSize, nil), 0xAA)
+	if len(oversized) != wantSize+1 {
+		t.Fatalf("fixture must be one byte over the awaited size: %d vs %d", len(oversized), wantSize+1)
+	}
+
+	conn := &scriptedReadConn{frames: [][]byte{oversized}}
+	err := readEcho(context.Background(), conn, make([]byte, MaxDatagramSize), wantSize,
+		[]uint64{wantSeq}, map[uint64]uint64{wantSeq: wantTS}, nil, HMACHeaderCoverage, deadline)
+	if err == nil {
+		t.Fatal("readEcho accepted an oversized datagram as a truncated match for the awaited size")
+	}
+}
+
 // TestReadEcho_VerifiesHMACTag pins the sweep-side echo authentication when
 // -echo-secret is set: the echoed tag must match digestHeader over the
 // (sequence, echoed-timestamp) pair the sweep actually sent, compared

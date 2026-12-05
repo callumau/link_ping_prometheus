@@ -52,20 +52,20 @@ func logDACLTable(sd *windows.SECURITY_DESCRIPTOR) (protected bool, aces []logAC
 	if dacl == nil {
 		return false, nil, fmt.Errorf("log DACL: no DACL present")
 	}
-	base := unsafe.Pointer(dacl)
-	off := unsafe.Sizeof(windows.ACL{}) // 8-byte ACL header precedes the ACE list
-	for i := 0; i < int(dacl.AceCount); i++ {
-		head := (*windows.ACE_HEADER)(unsafe.Add(base, off))
-		switch head.AceType {
-		case windows.ACCESS_ALLOWED_ACE_TYPE:
-			ace := (*windows.ACCESS_ALLOWED_ACE)(unsafe.Add(base, off))
-			// SidStart marks where the trustee SID begins in the ACE.
-			sid := (*windows.SID)(unsafe.Add(base, off+unsafe.Offsetof(ace.SidStart)))
-			aces = append(aces, logACE{sid: sid.String(), mask: ace.Mask, flags: head.AceFlags})
-		default:
-			return false, nil, fmt.Errorf("log DACL: unexpected ACE type %d", head.AceType)
+	// windows.GetAce walks the ACE list for us: indexing past AceCount (or a
+	// malformed ACL) fails instead of wandering off the descriptor. The raw
+	// unsafe.Add walk had no such bound and assumed every AceSize was sane.
+	for i := uint32(0); i < uint32(dacl.AceCount); i++ {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(dacl, i, &ace); err != nil {
+			return false, nil, fmt.Errorf("log DACL: read ACE %d: %w", i, err)
 		}
-		off += uintptr(head.AceSize)
+		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE {
+			return false, nil, fmt.Errorf("log DACL: unexpected ACE type %d", ace.Header.AceType)
+		}
+		// SidStart marks where the trustee SID begins in the ACE.
+		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
+		aces = append(aces, logACE{sid: sid.String(), mask: ace.Mask, flags: ace.Header.AceFlags})
 	}
 	return protected, aces, nil
 }

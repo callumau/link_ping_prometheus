@@ -115,6 +115,16 @@ func runMTUSweep(ctx context.Context, t Target, cfg Config, m targetMetrics, sta
 				}
 			}
 			connMu.Lock()
+			// Re-check cancellation under the lock the watcher retires
+			// through: a cancel that ALREADY ran (or is running now) retired
+			// nothing, because this socket was not yet published — storing it
+			// now would hand the loop a socket the watcher can never close,
+			// stranding probeTarget's tracked join past stragglerStopTimeout.
+			if ctx.Err() != nil {
+				connMu.Unlock()
+				_ = c.Close()
+				return
+			}
 			swConn = c
 			connMu.Unlock()
 			conn = c
@@ -284,7 +294,7 @@ const mtuReadArm = 500 * time.Millisecond
 func sweepOnce(ctx context.Context, conn net.Conn, cfg Config, m targetMetrics, state *probeLoopState) (int, bool) {
 	deadline := mtuDeadline(cfg, state)
 	headerSize := probeHeaderSize(cfg.EchoSecret)
-	buf := make([]byte, headerSize+MaxPayloadBytes)
+	buf := make([]byte, MaxDatagramSize)
 	// Start in the upper half of uint64 so MTU sweep sequences never collide
 	// with the main loop's 1..N sequences in echoDupGuard when both fire within
 	// the same Windows clock-quantization tick.

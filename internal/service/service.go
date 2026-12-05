@@ -335,8 +335,10 @@ func (p *Program) Run() error {
 	cfg.Status = statusReg
 	// SIGHUP hot-reload of the targets file (Unix; Windows services use
 	// -targets-reload-interval). Signals coalesce: every delivery just
-	// re-reads and re-validates the file, which is idempotent.
-	if *config.Default.Targets != "" {
+	// re-reads and re-validates the file, which is idempotent. Gated on
+	// client-ish modes: the default -mode=server loads no target file, so a
+	// ReloadSignal here would only register a handler for a file nothing reads.
+	if *config.Default.Mode != "server" && *config.Default.Targets != "" {
 		sigCh := make(chan os.Signal, 1)
 		signal.Notify(sigCh, syscall.SIGHUP)
 		defer signal.Stop(sigCh)

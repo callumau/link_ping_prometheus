@@ -11,7 +11,6 @@ import (
 	"link_ping_prometheus/internal/httpserver"
 
 	"golang.org/x/sys/windows"
-	"golang.org/x/sys/windows/registry"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/eventlog"
 	"golang.org/x/sys/windows/svc/mgr"
@@ -69,6 +68,9 @@ func platformRunService(prg *Program) error {
 	}
 	if sysLog != nil {
 		prg.svc = eventlogSinkAdapter{log: sysLog}
+		// svc.Run blocks for the service lifetime; without this the event-log
+		// handle is held until process exit.
+		defer sysLog.Close()
 	}
 	return svc.Run(serviceName, &scmRunner{prg: prg})
 }
@@ -191,29 +193,15 @@ func platformUninstallService() error {
 	}); err != nil {
 		return fmt.Errorf("service %q uninstall: %w", spec.Name, err)
 	}
-	if el, lerr := eventlog.Open(spec.Name); lerr == nil {
-		el.Close()
+	// eventlog.Remove is the counterpart of InstallAsEventCreate: it deletes the
+	// source's registry key. Opening and closing the log first deleted nothing,
+	// and the hand-rolled registry walk that followed duplicated the same
+	// deletion. Best effort: a service that is gone but whose event source
+	// lingers must not fail the uninstall.
+	if err := eventlog.Remove(spec.Name); err != nil {
+		slog.Warn("Event-log source removal failed", "source", spec.Name, "err", err)
 	}
-	removeEventLogSource(spec.Name)
 	return nil
-}
-
-// removeEventLogSource deletes the installed event-log source registry key (best-effort).
-func removeEventLogSource(source string) {
-	key := `SYSTEM\CurrentControlSet\Services\EventLog\Application\` + source
-	k, err := registry.OpenKey(registry.LOCAL_MACHINE, key, registry.SET_VALUE|registry.QUERY_VALUE)
-	if err != nil {
-		return
-	}
-	defer k.Close()
-	parent, err := registry.OpenKey(registry.LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Services\EventLog\Application`, registry.SET_VALUE)
-	if err != nil {
-		return
-	}
-	defer parent.Close()
-	if derr := registry.DeleteKey(parent, source); derr != nil {
-		slog.Warn("Event-log source removal failed", "source", source, "err", derr)
-	}
 }
 
 // platformStartService starts the installed service via the SCM.

@@ -32,4 +32,4 @@ func platformStopService() error {
 func platformInstallService(argv []string) error {
 	return fmt.Errorf("service install is Windows-only")
 }
-func platformUninstallService() error { return fmt.Errorf("service install is Windows-only") }
+func platformUninstallService() error { return fmt.Errorf("service uninstall is Windows-only") }

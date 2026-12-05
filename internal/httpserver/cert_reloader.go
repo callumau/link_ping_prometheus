@@ -100,12 +100,18 @@ type certFingerprint struct {
 	certSize, keySize int64
 }
 
+// fingerprintCertPair uses Lstat, not Stat: a symlink planted at either path
+// must be fingerprinted as itself. Following it would track the TARGET's
+// (mtime, size), so a rotation behind the link leaves the fingerprint unchanged
+// and the reload never fires — a silently expired certificate served until the
+// next restart. The load path refuses such a link anyway; failing the same way
+// here keeps the two consistent.
 func fingerprintCertPair(certPath, keyPath string) (certFingerprint, error) {
-	certInfo, err := os.Stat(certPath)
+	certInfo, err := os.Lstat(certPath)
 	if err != nil {
 		return certFingerprint{}, err
 	}
-	keyInfo, err := os.Stat(keyPath)
+	keyInfo, err := os.Lstat(keyPath)
 	if err != nil {
 		return certFingerprint{}, err
 	}

@@ -3,6 +3,7 @@ package prober
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -344,17 +345,34 @@ func (s *supervisor) reload() {
 	s.apply(targets)
 }
 
-func joinBounded(kind string, targets []joinTarget, budget *time.Timer) {
+func joinBounded(ctx context.Context, kind string, targets []joinTarget) {
 	for i, jt := range targets {
+		// Prefer a real exit over the budget: a loop that finished at the
+		// instant the bound expired is not stuck and must not be reported as
+		// one. Never block here — the budget may already be spent.
 		select {
 		case <-jt.done:
-		case <-budget.C:
+			continue
+		default:
+		}
+		select {
+		case <-jt.done:
+		case <-ctx.Done():
+			// Collect only the loops that are STILL running: the earlier ones
+			// joined, and a loop that exited while we were deciding is not
+			// abandoned either.
 			stuck := make([]string, 0, len(targets)-i)
 			for _, rest := range targets[i:] {
-				stuck = append(stuck, rest.name)
+				select {
+				case <-rest.done:
+				default:
+					stuck = append(stuck, rest.name)
+				}
 			}
-			slog.Warn("Probe loop did not stop within the bound; abandoning it",
-				"loops", kind, "targets", strings.Join(stuck, ","), "timeout", stragglerStopTimeout)
+			if len(stuck) > 0 {
+				slog.Warn("Probe loop did not stop within the bound; abandoning it",
+					"loops", kind, "targets", strings.Join(stuck, ","), "timeout", stragglerStopTimeout)
+			}
 			return
 		}
 	}
@@ -364,17 +382,18 @@ func joinBounded(kind string, targets []joinTarget, budget *time.Timer) {
 // so a wedged socket op cannot hang SIGTERM/Stop indefinitely. Each loop joins its
 // own MTU sweep before returning.
 func (s *supervisor) drainLive() {
-	// Created here, not at RunClient scope: a timer started at startup
-	// would already have fired by drain time and abandon every loop
-	// instantly.
-	budget := time.NewTimer(stragglerStopTimeout)
-	defer budget.Stop()
+	// Created here, not at RunClient scope: a deadline started at startup
+	// would already have expired by drain time and abandon every loop
+	// instantly. ONE deadline shared by both joins, so the drain costs the
+	// bound in total rather than the bound per pass.
+	ctx, cancel := context.WithTimeout(context.Background(), stragglerStopTimeout)
+	defer cancel()
 
 	liveJoins := make([]joinTarget, 0, len(s.live))
 	for name, r := range s.live {
 		liveJoins = append(liveJoins, joinTarget{name: name, done: r.done})
 	}
-	joinBounded("live", liveJoins, budget)
+	joinBounded(ctx, "live", liveJoins)
 
 	s.stragglersMu.Lock()
 	stragglerJoins := make([]joinTarget, 0, len(s.stragglers))
@@ -382,7 +401,7 @@ func (s *supervisor) drainLive() {
 		stragglerJoins = append(stragglerJoins, joinTarget{name: name, done: r.done})
 	}
 	s.stragglersMu.Unlock()
-	joinBounded("straggler", stragglerJoins, budget)
+	joinBounded(ctx, "straggler", stragglerJoins)
 }
 
 // warnStragglers re-states the stranded-target set at Warn level so a
@@ -398,6 +417,9 @@ func (s *supervisor) warnStragglers() {
 	if len(names) == 0 {
 		return
 	}
+	// Map iteration order is random: sorting makes a re-log of the same set
+	// diffable instead of looking like a different target set each time.
+	slices.Sort(names)
 	slog.Warn("Probe targets stranded: loop did not exit in time; target is not being probed",
 		"targets", strings.Join(names, ","), "count", len(names))
 }
@@ -414,15 +436,17 @@ func RunClient(ctx context.Context, cfg Config) error {
 	SeedMetrics(cfg.Source, cfg.Targets)
 	s.apply(cfg.Targets)
 
-	stragglerReLog := time.NewTicker(stragglerReLogInterval)
-	defer stragglerReLog.Stop()
-
 	if cfg.ReloadSignal == nil && (cfg.ReloadInterval <= 0 || cfg.TargetsPath == "") {
-		// Wait on ctx explicitly; drainLive uses a bounded timer and belongs only to shutdown.
+		// Wait on ctx explicitly; drainLive applies its own bounded deadline and belongs only to shutdown.
 		<-ctx.Done()
 		s.drainLive()
 		return nil
 	}
+
+	// Started only on the reload path that consumes it, so a plain run does
+	// not carry an active ticker nothing selects on.
+	stragglerReLog := time.NewTicker(stragglerReLogInterval)
+	defer stragglerReLog.Stop()
 
 	var reloadTick <-chan time.Time
 	if cfg.ReloadInterval > 0 && cfg.TargetsPath != "" {

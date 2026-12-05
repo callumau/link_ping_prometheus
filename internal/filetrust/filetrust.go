@@ -58,6 +58,16 @@ func ReadFileWith(path string, maxBytes int64, opts TrustOptions) ([]byte, os.Fi
 	if err := checkTrustedDACL(f, opts); err != nil {
 		return nil, nil, fmt.Errorf("file %q %w", path, err)
 	}
+	// maxBytes <= 0 means "no limit" (VerifyExistingRegular's documented
+	// contract): LimitReader with a non-positive n reads NOTHING, so the
+	// unbounded case must not go through it.
+	if maxBytes <= 0 {
+		data, err := io.ReadAll(f)
+		if err != nil {
+			return nil, nil, err
+		}
+		return data, fi, nil
+	}
 	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
 	if err != nil {
 		return nil, nil, err
