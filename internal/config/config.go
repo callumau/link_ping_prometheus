@@ -48,30 +48,36 @@ func ResolveEchoSecretOld() string {
 //   - with both -targets and -target set, BuildProberConfig's else-if means
 //     -targets wins.
 func WarnIgnoredFlags(mode string) {
-	if ResolveEchoSecretOld() != "" && mode == "client" {
-		slog.Warn("-echo-secret-old set but ignored: the old secret is only accepted by the echo server (server/both mode), not by the client")
-	}
-	// -listen's default (":4000") is non-empty, so compare against the
-	// set-flag seam: a client run with the default must not warn.
-	if *Default.Allow != "" && mode == "client" {
-		slog.Warn("-allow set but ignored: the client allowlist only applies to the echo server (server/both mode)")
-	}
-	if *Default.AllowFromTargets && mode == "client" {
-		slog.Warn("-allow-from-targets set but ignored: the derived allowlist and self-skip only apply to the echo server (server/both mode)")
-	}
-	if FlagWasSet("listen") && mode == "client" {
-		slog.Warn("-listen set but ignored: the listen address only applies to the echo server (server/both mode)")
-	}
-	if *Default.Targets != "" && *Default.Target != "" && mode != "server" {
-		slog.Warn("-targets and -target are both set: -targets wins, -target is ignored")
-	}
-	// -hmac-coverage shapes the tag the CLIENT writes; the echo server
-	// accepts both coverages whenever -echo-secret is set, so the flag has
-	// no effect in server-only mode.
-	if FlagWasSet("hmac-coverage") && mode == "server" {
-		slog.Warn("-hmac-coverage set but ignored: tag coverage is a client-side choice; the echo server accepts both coverages whenever -echo-secret is set")
-	}
-	if mode == "server" {
+	switch mode {
+	case "client":
+		if ResolveEchoSecretOld() != "" {
+			slog.Warn("-echo-secret-old set but ignored: the old secret is only accepted by the echo server (server/both mode), not by the client")
+		}
+		// -listen's default (":4000") is non-empty, so compare against the
+		// set-flag seam: a client run with the default must not warn.
+		if *Default.Allow != "" {
+			slog.Warn("-allow set but ignored: the client allowlist only applies to the echo server (server/both mode)")
+		}
+		if *Default.AllowFromTargets {
+			slog.Warn("-allow-from-targets set but ignored: the derived allowlist and self-skip only apply to the echo server (server/both mode)")
+		}
+		if FlagWasSet("listen") {
+			slog.Warn("-listen set but ignored: the listen address only applies to the echo server (server/both mode)")
+		}
+		if *Default.Targets != "" && *Default.Target != "" {
+			slog.Warn("-targets and -target are both set: -targets wins, -target is ignored")
+		}
+	case "both":
+		if *Default.Targets != "" && *Default.Target != "" {
+			slog.Warn("-targets and -target are both set: -targets wins, -target is ignored")
+		}
+	case "server":
+		// -hmac-coverage shapes the tag the CLIENT writes; the echo server
+		// accepts both coverages whenever -echo-secret is set, so the flag has
+		// no effect in server-only mode.
+		if FlagWasSet("hmac-coverage") {
+			slog.Warn("-hmac-coverage set but ignored: tag coverage is a client-side choice; the echo server accepts both coverages whenever -echo-secret is set")
+		}
 		// Mirrored direction: -mode defaults to server, so an agent started with
 		// client-probing flags and no -mode runs, exports ZERO link_up series
 		// and still answers /readyz 200 (server mode is ready by definition) —
@@ -123,10 +129,7 @@ func sanitizeHostname(s string) string {
 		return "unknown"
 	}
 	if len(out) > 63 {
-		out = out[:63]
-		for len(out) > 0 && out[len(out)-1] == '-' {
-			out = out[:len(out)-1]
-		}
+		out = strings.TrimRight(out[:63], "-")
 		if out == "" {
 			return "unknown"
 		}
@@ -134,10 +137,9 @@ func sanitizeHostname(s string) string {
 	return out
 }
 
-func effectiveSource() string {
-	if *Default.Source != "" {
-		return *Default.Source
-	}
+// defaultHostnameSource derives the source label from the hostname. The
+// sanitized hostname is validated here, so callers never have to.
+func defaultHostnameSource() string {
 	h, err := os.Hostname()
 	if err != nil || strings.TrimSpace(h) == "" {
 		slog.Info("source defaulted to hostname", "source", "unknown", "hostname", h)
@@ -162,14 +164,15 @@ func effectiveSource() string {
 // ValidateTargetName must be refused by every caller, never persisted into a
 // service command line that then exits 1 on each SCM start.
 func ResolveSource() (string, error) {
-	source := *Default.Source
-	if source == "" {
-		source = effectiveSource()
+	if *Default.Source != "" {
+		if err := prober.ValidateTargetName(*Default.Source); err != nil {
+			return "", fmt.Errorf("invalid -source: %w", err)
+		}
+		return *Default.Source, nil
 	}
-	if err := prober.ValidateTargetName(source); err != nil {
-		return "", fmt.Errorf("invalid -source: %w", err)
-	}
-	return source, nil
+	// defaultHostnameSource validates the sanitized hostname and falls back to
+	// the always-valid "unknown", so there is nothing left to validate here.
+	return defaultHostnameSource(), nil
 }
 
 // warnShadowedAndWeakenedConfig surfaces two silent configurations that have

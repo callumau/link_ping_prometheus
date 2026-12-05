@@ -160,28 +160,25 @@ func metricsHandlerFor(g prometheus.Gatherer, gzip bool) http.Handler {
 	return promhttp.InstrumentMetricHandler(prometheus.DefaultRegisterer, h)
 }
 
-func readyToProbe(mode string, statusReg *prober.StatusRegistry) bool {
-	if mode == "server" {
-		// Server-only mode has no targets at all, and a server that cannot
-		// bind dies instead of limping, so it is ready by definition.
-		return true
-	}
-	return statusReg.AnyReady()
-}
-
 // readinessHandler answers /readyz: 200 when probing is possible, 503 when a
 // client-side agent has never held a working socket for any target.
 func readinessHandler(mode string, statusReg *prober.StatusRegistry) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		if !readyToProbe(mode, statusReg) {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_, _ = w.Write([]byte("not ready: no target has ever had a working socket\n"))
+		// Server-only mode has no targets at all, and a server that cannot bind
+		// dies instead of limping, so it is ready by definition.
+		if mode != "server" && !statusReg.AnyReady() {
+			writePlainText(w, http.StatusServiceUnavailable, "not ready: no target has ever had a working socket\n")
 			return
 		}
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("ok\n"))
+		writePlainText(w, http.StatusOK, "ok\n")
 	})
+}
+
+// writePlainText serves a fixed plain-text body with the given status.
+func writePlainText(w http.ResponseWriter, code int, body string) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(code)
+	_, _ = w.Write([]byte(body))
 }
 
 // limitConcurrent wraps handler in a counting semaphore of limit slots:
@@ -284,9 +281,7 @@ func Start(cfg Config) (*http.Server, <-chan struct{}, error) {
 	mx := http.NewServeMux()
 	mx.Handle("/metrics", MetricsAuth(cfg.User, cfg.Pass, metricsHandler(cfg.Gzip)))
 	healthzHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("ok\n"))
+		writePlainText(w, http.StatusOK, "ok\n")
 	})
 	// /healthz and /readyz are deliberately unauthenticated: they are
 	// liveness/readiness probes that an orchestrator must reach without

@@ -1,13 +1,14 @@
 package logging
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"link_ping_prometheus/internal/filetrust"
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -131,10 +132,12 @@ func (r *Rotator) rotateLocked() error {
 		}
 		return fmt.Errorf("rotate log file: %w", err)
 	}
-	// O_EXCL: anything that appeared at the path between the rename and this
-	// create (a symlink or FIFO raced in by a directory writer) fails the
-	// open instead of being adopted. That is fail-closed: the sink reports a
-	// write error and the watcher surfaces it.
+	// OpenFile re-runs the verified provenance chain on the new path: an
+	// existing regular file is re-checked (owner, mode/DACL) and a symlink,
+	// FIFO or foreign-owned object raced in between the rename and this open
+	// is refused; an absent file is created O_EXCL, so a raced-in object is
+	// never adopted. That is fail-closed: the sink reports a write error and
+	// the watcher surfaces it.
 	f, size, _, err := OpenFile(r.path)
 	if err != nil {
 		return fmt.Errorf("reopen log file after rotation: %w", err)
@@ -199,11 +202,11 @@ func (r *Rotator) pruneLocked(clock time.Time) {
 		}
 		backups = append(backups, backup{name: e.Name(), ts: ts})
 	}
-	sort.Slice(backups, func(i, j int) bool {
-		if !backups[i].ts.Equal(backups[j].ts) {
-			return backups[i].ts.After(backups[j].ts)
+	slices.SortFunc(backups, func(a, b backup) int {
+		if c := b.ts.Compare(a.ts); c != 0 {
+			return c
 		}
-		return backups[i].name > backups[j].name
+		return cmp.Compare(b.name, a.name)
 	})
 	for i, b := range backups {
 		tooMany := r.maxBackups > 0 && i >= r.maxBackups

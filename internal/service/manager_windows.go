@@ -117,11 +117,6 @@ func (w *scmRunner) Execute(_ []string, r <-chan svc.ChangeRequest, status chan<
 	return false, 0
 }
 
-// openSCManager wraps the shared SCM connect, saving one handle per action.
-func openSCManager() (*mgr.Mgr, error) {
-	return mgr.Connect()
-}
-
 // platformInstallService registers the service with the exact hardening
 // set serviceSpec() declares plus the event-log source.
 func platformInstallService(argv []string) error {
@@ -130,7 +125,7 @@ func platformInstallService(argv []string) error {
 	if err != nil {
 		return fmt.Errorf("resolve executable: %w", err)
 	}
-	m, err := openSCManager()
+	m, err := mgr.Connect()
 	if err != nil {
 		return fmt.Errorf("connect SCM: %w", err)
 	}
@@ -172,7 +167,7 @@ func platformInstallService(argv []string) error {
 
 // withService connects to the SCM, opens the named service, and calls fn.
 func withService(name string, fn func(*mgr.Service) error) error {
-	m, err := openSCManager()
+	m, err := mgr.Connect()
 	if err != nil {
 		return err
 	}

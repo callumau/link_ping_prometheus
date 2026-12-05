@@ -37,7 +37,7 @@ type serviceInstallSpec struct {
 
 func serviceSpec() serviceInstallSpec {
 	return serviceInstallSpec{
-		Name:        "link_ping_prometheus",
+		Name:        serviceName,
 		DisplayName: "Link Ping Prometheus",
 		Description: "UDP echo link monitor: Prometheus latency, packet loss, and jitter metrics",
 		Dependencies: []string{
@@ -76,6 +76,51 @@ func absolutizeFlagValue(name, value string) string {
 	return abs
 }
 
+// resolvedConfig is the validated configuration shared by -svc=install and
+// Run(). Both reach the same helpers here, so a configuration the runtime
+// refuses can never be frozen into an SCM command line (that mismatch used to
+// install "successfully" and then exit 1 on every SCM start, i.e. an invisible
+// restart loop with no log at all when -log-file was unset).
+type resolvedConfig struct {
+	Startup config.StartupFlags
+	Mode    string
+	Prober  prober.Config
+	// Source is the effective source label. BuildProberConfig sets it in
+	// client/both mode; server mode never calls it, so it is resolved and
+	// validated here for every mode.
+	Source string
+	Allow  *prober.Allowlist
+}
+
+// resolveRuntimeConfig runs the startup validation every entry point needs and
+// returns the values the run path consumes.
+func resolveRuntimeConfig() (resolvedConfig, error) {
+	var rc resolvedConfig
+	sf, err := config.CheckStartupFlags()
+	if err != nil {
+		return resolvedConfig{}, err
+	}
+	rc.Startup = sf
+	rc.Mode = *config.Default.Mode
+	if rc.Mode != "server" {
+		cfg, err := config.BuildProberConfig()
+		if err != nil {
+			return resolvedConfig{}, err
+		}
+		rc.Prober = cfg
+	}
+	rc.Source = rc.Prober.Source
+	if rc.Source == "" {
+		if rc.Source, err = config.ResolveSource(); err != nil {
+			return resolvedConfig{}, err
+		}
+	}
+	if rc.Allow, err = config.ResolveAllowlist(rc.Mode, rc.Prober); err != nil {
+		return resolvedConfig{}, err
+	}
+	return rc, nil
+}
+
 // installServiceArgs validates the configuration -svc=install is about to
 // freeze into the SCM command line, then returns that command line. Validation
 // is not optional here: the flags are persisted and replayed on every service
@@ -85,26 +130,9 @@ func absolutizeFlagValue(name, value string) string {
 // all when -log-file is unset. The checks are Run()'s own, through the same
 // helpers, so install and run cannot drift.
 func installServiceArgs() ([]string, error) {
-	// Both results are validation-only here; Run() consumes the values.
-	if _, err := config.CheckStartupFlags(); err != nil {
+	rc, err := resolveRuntimeConfig()
+	if err != nil {
 		return nil, err
-	}
-	mode := *config.Default.Mode
-	var cfg prober.Config
-	if mode != "server" {
-		var err error
-		if cfg, err = config.BuildProberConfig(); err != nil {
-			return nil, err
-		}
-	}
-	// BuildProberConfig validates the resolved source in client/both mode;
-	// server mode never calls it, so validate the flag here too. -svc=install
-	// -mode=server -source="Sydney DC" used to install and then exit 1 on
-	// every SCM start. Validate it here whatever the mode.
-	if cfg.Source == "" {
-		if _, err := config.ResolveSource(); err != nil {
-			return nil, err
-		}
 	}
 	// The bind addresses are the same crash loop when malformed (the persisted
 	// flag can never bind), so resolve them here too. Resolution only — a bind
@@ -112,13 +140,10 @@ func installServiceArgs() ([]string, error) {
 	if _, err := net.ResolveTCPAddr("tcp", *config.Default.Metrics); err != nil {
 		return nil, fmt.Errorf("invalid -metrics address: %w", err)
 	}
-	if mode == "server" || mode == "both" {
+	if rc.Mode == "server" || rc.Mode == "both" {
 		if _, err := net.ResolveUDPAddr("udp", *config.Default.Listen); err != nil {
 			return nil, fmt.Errorf("invalid -listen address: %w", err)
 		}
-	}
-	if _, err := config.ResolveAllowlist(mode, cfg); err != nil {
-		return nil, err
 	}
 	if *config.Default.Targets != "" && *config.Default.TargetsReload == 0 {
 		// A Windows service has no SIGHUP, and -targets-reload-interval is the
@@ -128,15 +153,16 @@ func installServiceArgs() ([]string, error) {
 		fmt.Println("WARNING: -targets is set but -targets-reload-interval is 0; a Windows service has no SIGHUP, so the targets file is read once at start and never re-read for the life of the process. Pass -targets-reload-interval (e.g. 1m) to pick up changes.")
 	}
 	// Build the SCM command line from the live flags at install time,
-	// excluding -svc itself and the credential flags (-metrics-
-	// user/-metrics-pass/-echo-secret/-echo-secret-old so credentials
-	// are never persisted; they are delivered via env vars).
+	// excluding -svc itself and the credential flags (so credentials are never
+	// persisted; they are delivered via env vars).
 	var args []string
 	flag.Visit(func(f *flag.Flag) {
-		if f.Name != "svc" && f.Name != "metrics-user" && f.Name != "metrics-pass" && f.Name != "echo-secret" && f.Name != "echo-secret-old" {
-			v := absolutizeFlagValue(f.Name, f.Value.String())
-			args = append(args, fmt.Sprintf("-%s=%s", f.Name, v))
+		switch f.Name {
+		case "svc", "metrics-user", "metrics-pass", "echo-secret", "echo-secret-old":
+			return
 		}
+		v := absolutizeFlagValue(f.Name, f.Value.String())
+		args = append(args, fmt.Sprintf("-%s=%s", f.Name, v))
 	})
 	args = append(args, "-svc=run")
 	return args, nil
@@ -193,17 +219,40 @@ func Handle(action, version string, logSink *logging.CountedWriter) {
 			fmt.Fprintf(os.Stderr, "%v\n", err)
 			os.Exit(1)
 		}
-		if *config.Default.MetricsBasicAuthUser != "" || *config.Default.MetricsBasicAuthPass != "" {
-			fmt.Println("WARNING: -metrics-user/-metrics-pass are NOT persisted into the service configuration.")
-			fmt.Println("Configure LINK_PING_METRICS_USER/LINK_PING_METRICS_PASS in the service environment instead.")
-		}
-		if *config.Default.EchoSecret != "" {
-			fmt.Println("WARNING: -echo-secret is NOT persisted into the service configuration.")
-			fmt.Println("Configure LINK_PING_ECHO_SECRET in the service environment instead.")
-		}
-		if *config.Default.EchoSecretOld != "" {
-			fmt.Println("WARNING: -echo-secret-old is NOT persisted into the service config.")
-			fmt.Println("Configure LINK_PING_ECHO_SECRET_OLD in the service environment instead.")
+		// Credentials are never persisted into the service configuration; they
+		// are delivered through the SCM's per-service environment. One table so
+		// a credential flag cannot ship without its install-time warning.
+		for _, w := range []struct {
+			set   bool
+			lines [2]string
+		}{
+			{
+				*config.Default.MetricsBasicAuthUser != "" || *config.Default.MetricsBasicAuthPass != "",
+				[2]string{
+					"WARNING: -metrics-user/-metrics-pass are NOT persisted into the service configuration.",
+					"Configure LINK_PING_METRICS_USER/LINK_PING_METRICS_PASS in the service environment instead.",
+				},
+			},
+			{
+				*config.Default.EchoSecret != "",
+				[2]string{
+					"WARNING: -echo-secret is NOT persisted into the service configuration.",
+					"Configure LINK_PING_ECHO_SECRET in the service environment instead.",
+				},
+			},
+			{
+				*config.Default.EchoSecretOld != "",
+				[2]string{
+					"WARNING: -echo-secret-old is NOT persisted into the service config.",
+					"Configure LINK_PING_ECHO_SECRET_OLD in the service environment instead.",
+				},
+			},
+		} {
+			if !w.set {
+				continue
+			}
+			fmt.Println(w.lines[0])
+			fmt.Println(w.lines[1])
 		}
 		if *config.Default.LogFile == "" {
 			// stdout is discarded under the service: without -log-file every
@@ -213,23 +262,11 @@ func Handle(action, version string, logSink *logging.CountedWriter) {
 		}
 		fmt.Println("Service installed.")
 	case "uninstall":
-		if err := platformUninstallService(); err != nil {
-			slog.Error("Service uninstall failed", "err", err)
-			os.Exit(1)
-		}
-		fmt.Println("Service uninstalled.")
+		runServiceAction("uninstall", "uninstalled", platformUninstallService)
 	case "start":
-		if err := platformStartService(); err != nil {
-			slog.Error("Service start failed", "err", err)
-			os.Exit(1)
-		}
-		fmt.Println("Service started.")
+		runServiceAction("start", "started", platformStartService)
 	case "stop":
-		if err := platformStopService(); err != nil {
-			slog.Error("Service stop failed", "err", err)
-			os.Exit(1)
-		}
-		fmt.Println("Service stopped.")
+		runServiceAction("stop", "stopped", platformStopService)
 	case "run":
 		// The exit contract matters more than the return value: a run
 		// error must leave the process unclean (non-zero) so the SCM
@@ -244,6 +281,18 @@ func Handle(action, version string, logSink *logging.CountedWriter) {
 		slog.Error("Unknown action", "action", action)
 		os.Exit(1)
 	}
+}
+
+// runServiceAction runs one native service-control action: a failure is
+// logged with the exact verb and exits non-zero, a success prints the past
+// tense confirmation. One helper so the three actions cannot drift in wording
+// or in exit status.
+func runServiceAction(verb, past string, fn func() error) {
+	if err := fn(); err != nil {
+		slog.Error("Service "+verb+" failed", "err", err)
+		os.Exit(1)
+	}
+	fmt.Println("Service " + past + ".")
 }
 
 // Program implements the service lifecycle for Windows SCM and foreground runs.
@@ -297,26 +346,21 @@ func (p *Program) Run() error {
 	prober.BuildInfo.WithLabelValues(p.version).Set(1)
 	slog.Info("starting", "version", p.version)
 
-	// Fail fast on unknown mode BEFORE binding anything: a bad -mode
-	// should never open ports or start servers.
-	sf, err := config.CheckStartupFlags()
+	// Fail fast on unknown mode and bad startup flags BEFORE binding anything:
+	// a bad -mode should never open ports or start servers. This is the same
+	// resolution -svc=install validates, so install and run cannot drift.
+	rc, err := resolveRuntimeConfig()
 	if err != nil {
 		return err
 	}
-	echoSecret, echoSecretOld := sf.EchoSecret, sf.EchoSecretOld
-	user, pass, cert, key := sf.MetricsUser, sf.MetricsPass, sf.MetricsCert, sf.MetricsKey
+	echoSecret, echoSecretOld := rc.Startup.EchoSecret, rc.Startup.EchoSecretOld
+	user, pass, cert, key := rc.Startup.MetricsUser, rc.Startup.MetricsPass, rc.Startup.MetricsCert, rc.Startup.MetricsKey
+	mode := rc.Mode
+	cfg := rc.Prober
 	if user != "" && cert == "" {
 		slog.Warn("Metrics basic auth over plaintext HTTP: credentials are base64-only on the wire; consider -metrics-tls-cert/-metrics-tls-key")
 	}
 
-	var cfg prober.Config
-	if *config.Default.Mode != "server" {
-		var err error
-		cfg, err = config.BuildProberConfig()
-		if err != nil {
-			return err
-		}
-	}
 	// Periodic scavenger: shares ctx so it stops with the mode loops.
 	startHeapScavenger(ctx, *config.Default.MemScavenge, minScavengeUnreleased, slog.Default())
 
@@ -338,31 +382,11 @@ func (p *Program) Run() error {
 	// re-reads and re-validates the file, which is idempotent. Gated on
 	// client-ish modes: the default -mode=server loads no target file, so a
 	// ReloadSignal here would only register a handler for a file nothing reads.
-	if *config.Default.Mode != "server" && *config.Default.Targets != "" {
+	if mode != "server" && *config.Default.Targets != "" {
 		sigCh := make(chan os.Signal, 1)
 		signal.Notify(sigCh, syscall.SIGHUP)
 		defer signal.Stop(sigCh)
 		cfg.ReloadSignal = sigCh
-	}
-
-	// Resolve source for server metrics. BuildProberConfig already validated
-	// it in client/both mode (and set cfg.Source); server-only mode skips
-	// BuildProberConfig, so resolve and validate it here through the same
-	// helper.
-	sourceForServer := cfg.Source
-	if sourceForServer == "" {
-		var err error
-		sourceForServer, err = config.ResolveSource()
-		if err != nil {
-			return err
-		}
-	}
-
-	// Fail-closed client allowlist, resolved by the same helper -svc=install
-	// validates against (see config.ResolveAllowlist).
-	allow, err := config.ResolveAllowlist(*config.Default.Mode, cfg)
-	if err != nil {
-		return err
 	}
 
 	// Bind the metrics listener before any probing starts so a bind
@@ -380,7 +404,7 @@ func (p *Program) Run() error {
 				Key:    key,
 				Status: statusReg,
 				Gzip:   *config.Default.MetricsGzip,
-				Mode:   *config.Default.Mode,
+				Mode:   mode,
 			})
 		}
 	}
@@ -391,7 +415,6 @@ func (p *Program) Run() error {
 
 	// echoSecret/echoSecretOld resolved at the top of Run(): the rotation
 	// guard must fire before any bind, not after the metrics server is up.
-	mode := *config.Default.Mode
 	// runCtx: a mid-run metrics-serve failure must cancel the mode loops.
 	// A monitor without a live /metrics endpoint is dead weight that looks
 	// healthy — probes continue, the SCM/OS-level process is "running", and
@@ -401,7 +424,7 @@ func (p *Program) Run() error {
 	runCtx, runCancel := context.WithCancel(ctx)
 	defer runCancel()
 	modeDone := make(chan error, 1)
-	go func() { modeDone <- runModes(runCtx, mode, cfg, sourceForServer, allow, echoSecret, echoSecretOld) }()
+	go func() { modeDone <- runModes(runCtx, mode, cfg, rc.Source, rc.Allow, echoSecret, echoSecretOld) }()
 	var modeErr error
 	select {
 	case modeErr = <-modeDone:

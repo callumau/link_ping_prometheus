@@ -8,6 +8,7 @@ import (
 	"link_ping_prometheus/internal/filetrust"
 	"log/slog"
 	"os"
+	"sync"
 	"time"
 	"unsafe"
 
@@ -170,6 +171,54 @@ func logACLSDDL(userSID string) string {
 	return sddl
 }
 
+// cachedLogDACL holds the process-constant restricted DACL template. The
+// trustee set derives from the process token, which cannot change in-process,
+// so one build lasts the life of the process and the periodic recheck costs no
+// SDDL parsing at all. sd is retained alongside dacl on purpose: the ACL points
+// INTO the descriptor's backing memory, so dropping the descriptor would let
+// the GC finalize memory the cached ACL still points at.
+type cachedLogDACL struct {
+	mu        sync.Mutex
+	ready     bool
+	sd        *windows.SECURITY_DESCRIPTOR
+	dacl      *windows.ACL
+	protected bool
+	aces      []logACE
+}
+
+var logDACLTemplate cachedLogDACL
+
+// logDACLTemplateFor returns the cached restricted DACL template, building it
+// on first use. A failed build is deliberately NOT cached: a transient token or
+// allocation failure must not poison the DACL for the process lifetime.
+func logDACLTemplateFor() (dacl *windows.ACL, protected bool, aces []logACE, err error) {
+	c := &logDACLTemplate
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.ready {
+		return c.dacl, c.protected, c.aces, nil
+	}
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return nil, false, nil, fmt.Errorf("log DACL: read token user: %w", err)
+	}
+	want, err := windows.SecurityDescriptorFromString(logACLSDDL(user.User.Sid.String()))
+	if err != nil {
+		return nil, false, nil, fmt.Errorf("log DACL: build restricted descriptor: %w", err)
+	}
+	wantProtected, wantAces, err := logDACLTable(want)
+	if err != nil {
+		return nil, false, nil, fmt.Errorf("log DACL: summarize restricted set: %w", err)
+	}
+	dacl, _, err = want.DACL()
+	if err != nil {
+		return nil, false, nil, fmt.Errorf("log DACL: extract restricted ACL: %w", err)
+	}
+	c.sd, c.dacl, c.protected, c.aces = want, dacl, wantProtected, wantAces
+	c.ready = true
+	return c.dacl, c.protected, c.aces, nil
+}
+
 // restrictLogDACL ensures the open log file's DACL restricts access to SYSTEM,
 // Administrators, and the current process account (idempotent).
 func restrictLogDACL(f *os.File) (changed bool, err error) {
@@ -177,13 +226,11 @@ func restrictLogDACL(f *os.File) (changed bool, err error) {
 }
 
 func restrictLogDACLOnHandle(f *os.File, hasWriteDAC bool) (changed bool, err error) {
-	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	// The restricted template is process-constant, so it is built once and
+	// reused: the periodic recheck then costs one GetSecurityInfo read.
+	dacl, wantProtected, wantAces, err := logDACLTemplateFor()
 	if err != nil {
-		return false, fmt.Errorf("log DACL: read token user: %w", err)
-	}
-	want, err := windows.SecurityDescriptorFromString(logACLSDDL(user.User.Sid.String()))
-	if err != nil {
-		return false, fmt.Errorf("log DACL: build restricted descriptor: %w", err)
+		return false, err
 	}
 	cur, err := windows.GetSecurityInfo(windows.Handle(f.Fd()), windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
@@ -197,18 +244,10 @@ func restrictLogDACLOnHandle(f *os.File, hasWriteDAC bool) (changed bool, err er
 	// the periodic recheck would re-apply and Warn every 5 minutes
 	// forever. Both tables derive from the same walker, so the
 	// comparison is a fixed-point for a compliant file.
-	wantProtected, wantAces, err := logDACLTable(want)
-	if err != nil {
-		return false, fmt.Errorf("log DACL: summarize restricted set: %w", err)
-	}
 	if cur == nil {
 		// No descriptor at all: fall through to replace.
 	} else if curProtected, curAces, cerr := logDACLTable(cur); cerr == nil && wantProtected && curProtected && sameLogDACL(wantAces, curAces) {
 		return false, nil
-	}
-	dacl, _, err := want.DACL()
-	if err != nil {
-		return false, fmt.Errorf("log DACL: extract restricted ACL: %w", err)
 	}
 	targetHandle := windows.Handle(f.Fd())
 	if !hasWriteDAC {
@@ -220,18 +259,10 @@ func restrictLogDACLOnHandle(f *os.File, hasWriteDAC bool) (changed bool, err er
 		if serr != nil {
 			return false, fmt.Errorf("log DACL: stat open file: %w", serr)
 		}
-		name, nerr := windows.UTF16PtrFromString(f.Name())
-		if nerr != nil {
-			return false, fmt.Errorf("log DACL: path %q: %w", f.Name(), nerr)
-		}
-		wh, werr := windows.CreateFile(name, windows.READ_CONTROL|windows.WRITE_DAC,
-			windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
-			nil, windows.OPEN_EXISTING,
-			windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+		wf, werr := openLogFileForWriteDAC(f.Name())
 		if werr != nil {
 			return false, fmt.Errorf("log DACL: open %q for WRITE_DAC: %w", f.Name(), werr)
 		}
-		wf := os.NewFile(uintptr(wh), f.Name())
 		defer wf.Close()
 		wfi, wserr := wf.Stat()
 		if wserr != nil {

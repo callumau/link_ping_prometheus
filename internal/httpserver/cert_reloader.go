@@ -139,58 +139,58 @@ func newMetricsCertReloader(certPath, keyPath string) (*metricsCertReloader, err
 	return &metricsCertReloader{certPath: certPath, keyPath: keyPath, cert: &cert, loaded: fp, attempted: fp}, nil
 }
 
-// cachedIfFresh returns the cached certificate if fp matches the currently
-// loaded pair or a recently failed reload inside certReloadRetryCooldown.
-func (r *metricsCertReloader) cachedIfFresh(fp certFingerprint) (*tls.Certificate, bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+// isFreshLocked reports whether fp matches the currently loaded pair or a
+// recently failed reload inside certReloadRetryCooldown. The caller holds r.mu.
+func (r *metricsCertReloader) isFreshLocked(fp certFingerprint) (*tls.Certificate, bool) {
 	if fp == r.loaded || (fp == r.attempted && time.Since(r.attemptedAt) < certReloadRetryCooldown) {
 		return r.cert, true
 	}
 	return r.cert, false
 }
 
+// cachedIfFresh returns the cached certificate if fp matches the currently
+// loaded pair or a recently failed reload inside certReloadRetryCooldown.
+func (r *metricsCertReloader) cachedIfFresh(fp certFingerprint) (*tls.Certificate, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.isFreshLocked(fp)
+}
+
 // GetCertificate implements tls.Config.GetCertificate.
 func (r *metricsCertReloader) GetCertificate(*tls.ClientHelloInfo) (*tls.Certificate, error) {
-	r.mu.Lock()
-	cachedCert := r.cert
-	wasStatFailed := r.statFailed
-	r.mu.Unlock()
-
+	// Fingerprint outside every lock: this is two Lstat calls per handshake.
 	fp, err := fingerprintCertPair(r.certPath, r.keyPath)
 	if err != nil {
 		// Keep serving the cached pair during transient rename/stat gaps.
-		if !wasStatFailed {
-			r.mu.Lock()
-			first := !r.statFailed
-			r.statFailed = true
-			cachedCert = r.cert
-			r.mu.Unlock()
-			if first {
-				slog.Warn("Metrics TLS certificate files are not statable; keeping the previously loaded certificate",
-					"cert", r.certPath, "key", r.keyPath, "err", err)
-			}
-		}
-		return cachedCert, nil
-	}
-	if wasStatFailed {
 		r.mu.Lock()
-		r.statFailed = false
+		cached := r.cert
+		first := !r.statFailed
+		r.statFailed = true
 		r.mu.Unlock()
+		if first {
+			slog.Warn("Metrics TLS certificate files are not statable; keeping the previously loaded certificate",
+				"cert", r.certPath, "key", r.keyPath, "err", err)
+		}
+		return cached, nil
 	}
-	if cert, ok := r.cachedIfFresh(fp); ok {
-		return cert, nil
+	r.mu.Lock()
+	r.statFailed = false
+	fresh, ok := r.isFreshLocked(fp)
+	r.mu.Unlock()
+	if ok {
+		return fresh, nil
 	}
 
 	r.reloadMu.Lock()
 	defer r.reloadMu.Unlock()
 
+	// Re-stat under reloadMu: a concurrent handshake may have just reloaded.
 	fp, err = fingerprintCertPair(r.certPath, r.keyPath)
 	if err != nil {
 		r.mu.Lock()
-		cachedCert = r.cert
+		cached := r.cert
 		r.mu.Unlock()
-		return cachedCert, nil
+		return cached, nil
 	}
 	if cert, ok := r.cachedIfFresh(fp); ok {
 		return cert, nil
@@ -201,14 +201,14 @@ func (r *metricsCertReloader) GetCertificate(*tls.ClientHelloInfo) (*tls.Certifi
 	r.mu.Lock()
 	r.attempted, r.attemptedAt = fp, now
 	if err != nil {
-		cachedCert = r.cert
+		cached := r.cert
 		r.mu.Unlock()
 		// A half-written renewal or a key that does not match: keep the working
 		// cert and say so once. Failing the handshake instead would black out
 		// every scrape over a transient write.
 		slog.Warn("Metrics TLS certificate reload failed; keeping the previously loaded certificate",
 			"cert", r.certPath, "key", r.keyPath, "err", err)
-		return cachedCert, nil
+		return cached, nil
 	}
 	r.cert, r.loaded = &cert, fp
 	r.mu.Unlock()
