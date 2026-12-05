@@ -7,11 +7,8 @@ import (
 	"os/exec"
 )
 
-// macOS service bridging (launchd): the daemonization is done by a
-// statically delivered LaunchDaemon plist (no plist/agent generation
-// happens here - same rationale as the Linux adapter). -svc=run is a
-// plain signal-driven foreground run; -svc=start/stop are launchctl
-// conveniences for an operator testing outside CI.
+// macOS service bridging: launchd runs the statically delivered LaunchDaemon
+// plist, so -svc=run is a plain foreground run and start/stop use launchctl.
 
 func platformRunService(prg *Program) error {
 	return prg.RunForeground()
@@ -27,9 +24,8 @@ func platformStopService() error {
 	return exec.Command("launchctl", "stop", launchdLabel).Run()
 }
 
-// platformInstallService / platformUninstallService are unreachable on
-// darwin (svcActionSupported refuses install/uninstall off-Windows);
-// defined so the portable dispatcher compiles.
+// Unreachable on darwin (svcActionSupported refuses them); defined so the portable
+// dispatcher compiles.
 func platformInstallService(argv []string) error {
 	return fmt.Errorf("service install is Windows-only")
 }

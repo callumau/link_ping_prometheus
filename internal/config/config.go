@@ -11,8 +11,6 @@ import (
 	"strings"
 )
 
-// MeshAllowFromTargets reports whether mesh allowlist derivation and self
-// filtering are active for the current mode.
 func MeshAllowFromTargets() bool {
 	return *Default.AllowFromTargets && *Default.Mode != "client"
 }
@@ -25,8 +23,8 @@ func ResolveEchoSecret() string {
 	return os.Getenv("LINK_PING_ECHO_SECRET")
 }
 
-// ResolveEchoSecretOld returns the rotation-previous echo HMAC secret
-// from flag or env. Empty when no rotation is in progress.
+// ResolveEchoSecretOld returns the rotation-previous echo secret from flag or
+// env; empty when no rotation is in progress.
 func ResolveEchoSecretOld() string {
 	if *Default.EchoSecretOld != "" {
 		return *Default.EchoSecretOld
@@ -34,27 +32,16 @@ func ResolveEchoSecretOld() string {
 	return os.Getenv("LINK_PING_ECHO_SECRET_OLD")
 }
 
-// WarnIgnoredFlags emits one-line slog.Warn diagnostics for flags that are
-// set but silently unused in the selected mode. Warnings, not errors: every
-// case is backward compatible (the previous behavior ignored the flag too),
-// but silent ingestion gaps are how a half-configured fleet ships.
-//   - echo-secret-old is consumed ONLY by the server (rotation acceptance in
-//     internal/prober/server.go), so it is ignored in client mode.
-//   - allow, allow-from-targets and listen gate the echo responder, so they
-//     are ignored in client mode.
-//   - the props of client probing (below) are inert in server-only mode, which
-//     is the DEFAULT: no target is loaded, no link_up series is exported, and
-//     /readyz answers 200 unconditionally.
-//   - with both -targets and -target set, BuildProberConfig's else-if means
-//     -targets wins.
+// WarnIgnoredFlags warns about flags set but unused in the selected mode (warnings,
+// not errors: all are backward compatible). Server-only mode, the DEFAULT, ignores
+// every client-probing flag and exports no link_up series.
 func WarnIgnoredFlags(mode string) {
 	switch mode {
 	case "client":
 		if ResolveEchoSecretOld() != "" {
 			slog.Warn("-echo-secret-old set but ignored: the old secret is only accepted by the echo server (server/both mode), not by the client")
 		}
-		// -listen's default (":4000") is non-empty, so compare against the
-		// set-flag seam: a client run with the default must not warn.
+		// FlagWasSet, not a value check: -listen's default is non-empty.
 		if *Default.Allow != "" {
 			slog.Warn("-allow set but ignored: the client allowlist only applies to the echo server (server/both mode)")
 		}
@@ -72,18 +59,12 @@ func WarnIgnoredFlags(mode string) {
 			slog.Warn("-targets and -target are both set: -targets wins, -target is ignored")
 		}
 	case "server":
-		// -hmac-coverage shapes the tag the CLIENT writes; the echo server
-		// accepts both coverages whenever -echo-secret is set, so the flag has
-		// no effect in server-only mode.
+		// Tag coverage is a client-side choice; the server accepts both.
 		if FlagWasSet("hmac-coverage") {
 			slog.Warn("-hmac-coverage set but ignored: tag coverage is a client-side choice; the echo server accepts both coverages whenever -echo-secret is set")
 		}
 		// Mirrored direction: -mode defaults to server, so an agent started with
-		// client-probing flags and no -mode runs, exports ZERO link_up series
-		// and still answers /readyz 200 (server mode is ready by definition) —
-		// a monitor that looks healthy while measuring nothing. flag.Visit, not
-		// a value comparison, so the defaults (adaptive, 500ms, 1s, 1m sweep)
-		// of those flags never warn on a plain server run.
+		// client-probing flags measures nothing while /readyz reports 200.
 		var set []string
 		for _, name := range setFlagNames() {
 			if slices.Contains(clientProbeFlags, name) {
@@ -96,10 +77,8 @@ func WarnIgnoredFlags(mode string) {
 	}
 }
 
-// clientProbeFlags are the flags with no effect outside client/both mode. Named
-// individually so the server-mode warning can say exactly which ones the
-// operator lost. -hmac-coverage is deliberately absent: it has its own warning
-// above (one cause, one line).
+// clientProbeFlags have no effect outside client/both mode; -hmac-coverage has
+// its own warning.
 var clientProbeFlags = []string{
 	"target",
 	"targets",
@@ -137,8 +116,7 @@ func sanitizeHostname(s string) string {
 	return out
 }
 
-// defaultHostnameSource derives the source label from the hostname. The
-// sanitized hostname is validated here, so callers never have to.
+// defaultHostnameSource derives the source label from the hostname.
 func defaultHostnameSource() string {
 	h, err := os.Hostname()
 	if err != nil || strings.TrimSpace(h) == "" {
@@ -158,11 +136,8 @@ func defaultHostnameSource() string {
 	return sanitized
 }
 
-// ResolveSource returns the effective source label (the -source flag or the
-// sanitized hostname) and validates it. One spelling for BuildProberConfig, the
-// server-only run path and -svc=install: a source that fails
-// ValidateTargetName must be refused by every caller, never persisted into a
-// service command line that then exits 1 on each SCM start.
+// ResolveSource returns the validated source label (-source or the sanitized
+// hostname).
 func ResolveSource() (string, error) {
 	if *Default.Source != "" {
 		if err := prober.ValidateTargetName(*Default.Source); err != nil {
@@ -170,23 +145,12 @@ func ResolveSource() (string, error) {
 		}
 		return *Default.Source, nil
 	}
-	// defaultHostnameSource validates the sanitized hostname and falls back to
-	// the always-valid "unknown", so there is nothing left to validate here.
+	// defaultHostnameSource already validates and falls back to "unknown".
 	return defaultHostnameSource(), nil
 }
 
-// warnShadowedAndWeakenedConfig surfaces two silent configurations that have
-// caused real incidents:
-//
-//   - a flag silently shadowing a credential already present in the
-//     environment. A unit file that keeps an old -echo-secret while the env
-//     file is rotated leaves the retired secret as the primary forever,
-//     because the env change has no effect and nothing says so.
-//   - -hmac-coverage=header with -payload and a secret. The v0.7 escape hatch
-//     authenticates the header only, so a payload tampered in flight (or
-//     substituted under a captured header tag) still authenticates. It is
-//     legitimate while a v0.7 reflector is still deployed; it must not be left
-//     on afterwards by accident.
+// warnShadowedAndWeakenedConfig surfaces a flag shadowing an env credential, and
+// -hmac-coverage=header with -payload (header-only tags).
 func warnShadowedAndWeakenedConfig(sf StartupFlags) {
 	type shadow struct {
 		flagName string
@@ -213,9 +177,8 @@ func warnShadowedAndWeakenedConfig(sf StartupFlags) {
 	}
 }
 
-// BuildProberConfig resolves CLI flags into a prober.Config. It handles single
-// (-target) and multi-target (-targets) modes. Failures are returned as
-// errors so the caller can abort before any server starts.
+// BuildProberConfig resolves CLI flags into a prober.Config for -target or
+// -targets; failures abort before any server starts.
 func BuildProberConfig() (prober.Config, error) {
 	var targets []prober.Target
 	if *Default.Targets != "" {
@@ -234,11 +197,8 @@ func BuildProberConfig() (prober.Config, error) {
 	if err != nil {
 		return prober.Config{}, err
 	}
-	// Mesh mode (-allow-from-targets) deploys ONE targets file on every
-	// site, listing all of them including the local one. Drop the self entry
-	// so the shared file probes only remote peers, and record the choice in
-	// the config so the reload path applies the same filter — a reload that
-	// re-added self would probe and export the local site.
+	// Mesh mode deploys ONE targets file everywhere, so drop the self entry; the
+	// reload path applies the same filter.
 	skipSelf := MeshAllowFromTargets()
 	if skipSelf {
 		targets = prober.FilterSelfTargets(targets, source)
@@ -263,11 +223,8 @@ func BuildProberConfig() (prober.Config, error) {
 		return prober.Config{}, err
 	}
 	cfg.HmacCoverage = coverage
-	// Validate the whole config here so -svc=install and run() cannot accept
-	// different configurations: both reach RunClient through this builder.
-	// A self-only mesh file is diagnosed by ResolveAllowlist with a more
-	// specific message ("no peers to derive an allowlist from"), so leave
-	// the empty target set to it rather than preempting with "no targets".
+	// Validate here so -svc=install and run cannot differ; a self-only mesh file is
+	// diagnosed by ResolveAllowlist.
 	if !(skipSelf && len(targets) == 0) {
 		if err := cfg.Validate(); err != nil {
 			return prober.Config{}, err
@@ -276,10 +233,8 @@ func BuildProberConfig() (prober.Config, error) {
 	return cfg, nil
 }
 
-// ResolveMetricsAuth combines the CLI flags with the LINK_PING_METRICS_USER /
-// LINK_PING_METRICS_PASS environment variables (flags win). Username and
-// password must be configured as a pair: user-only would otherwise enable
-// auth with an empty password.
+// ResolveMetricsAuth combines the flags with the env vars (flags win); user and
+// password must be set as a pair.
 func ResolveMetricsAuth() (string, string, error) {
 	userFlag, passFlag := *Default.MetricsBasicAuthUser, *Default.MetricsBasicAuthPass
 	hasFlag := userFlag != "" || passFlag != ""
@@ -293,26 +248,22 @@ func ResolveMetricsAuth() (string, string, error) {
 	if (user == "") != (pass == "") {
 		return "", "", errors.New("metrics basic auth requires both username and password (-metrics-user/-metrics-pass or LINK_PING_METRICS_USER/LINK_PING_METRICS_PASS)")
 	}
-	// r.BasicAuth() splits the header at the FIRST colon, so a username
-	// containing ':' can never be produced by a client: the part before
-	// the colon is what must match. Accepting such a user here would make
-	// the endpoint permanently unreachable (401 for every attempt).
+	// r.BasicAuth() splits at the FIRST colon, so a username containing ':' would
+	// 401 forever.
 	if strings.Contains(user, ":") {
 		return "", "", errors.New("metrics basic auth username must not contain ':' (HTTP Basic Auth splits user:pass at the first colon, so this user is unreachable and every request 401s)")
 	}
 	return user, pass, nil
 }
 
-// StartupFlags is the resolved form of the flags that must be validated before
-// anything is bound (run) or registered (install).
+// StartupFlags are validated before anything is bound or registered.
 type StartupFlags struct {
 	EchoSecret, EchoSecretOld string
 	MetricsUser, MetricsPass  string
 	MetricsCert, MetricsKey   string
 }
 
-// CheckStartupFlags validates mode, auth, and TLS flags before binding ports
-// or registering an SCM service entry.
+// CheckStartupFlags validates mode, auth and TLS before binding or registering.
 func CheckStartupFlags() (StartupFlags, error) {
 	// A bad -mode should never open ports or start servers.
 	switch mode := *Default.Mode; mode {
@@ -321,17 +272,13 @@ func CheckStartupFlags() (StartupFlags, error) {
 		return StartupFlags{}, fmt.Errorf("unknown mode: %s", mode)
 	}
 
-	// Rotation guard. ServePacketConn consults echoSecretOld only inside
-	// its `if echoSecret != ""` branch (internal/prober/server.go), so an
-	// old secret on its own authenticates NOTHING: with the primary secret
-	// empty the agent runs unauthenticated while an operator mid-rotation
-	// believes the rotation protection is active. Fail fast instead.
+	// ServePacketConn consults echoSecretOld only when the primary secret is set, so
+	// an old secret alone authenticates NOTHING: fail fast.
 	sf := StartupFlags{EchoSecret: ResolveEchoSecret(), EchoSecretOld: ResolveEchoSecretOld()}
 	if sf.EchoSecret == "" && sf.EchoSecretOld != "" {
 		return StartupFlags{}, errors.New("-echo-secret-old is set without -echo-secret: the old secret alone provides no authentication (it is only accepted alongside a primary secret), so the agent would run unauthenticated; set -echo-secret or clear -echo-secret-old")
 	}
-	// Runs here (not in run()) so the ignored-flag warnings also reach an
-	// operator at install time, when the persisted flags are still editable.
+	// Also here, so install time sees the warnings while flags are editable.
 	WarnIgnoredFlags(*Default.Mode)
 	warnShadowedAndWeakenedConfig(sf)
 
@@ -345,10 +292,8 @@ func CheckStartupFlags() (StartupFlags, error) {
 		return StartupFlags{}, errors.New("-metrics-tls-cert and -metrics-tls-key must be set together")
 	}
 	if sf.MetricsCert != "" {
-		// Validation only: the pair is loaded again by the listener, which
-		// seeds its reload cache with it. Same provenance rule as the
-		// listener: a symlink, a non-regular object, a foreign owner or a
-		// group/world-readable key is refused before anything binds.
+		// Validation only, with the listener's provenance rules, before anything
+		// binds.
 		if _, err := httpserver.LoadPair(sf.MetricsCert, sf.MetricsKey); err != nil {
 			return StartupFlags{}, fmt.Errorf("metrics TLS: %w", err)
 		}
@@ -359,30 +304,19 @@ func CheckStartupFlags() (StartupFlags, error) {
 	return sf, nil
 }
 
-// ResolveAllowlist resolves the echo responder's fail-closed client allowlist:
-// -allow plus, in mesh mode, the peer list derived from the targets file. Shared
-// by run() and -svc=install so the two cannot accept different configurations.
+// ResolveAllowlist resolves the fail-closed allowlist: -allow plus, in mesh mode,
+// the peers derived from the targets file.
 func ResolveAllowlist(mode string, cfg prober.Config) (*prober.Allowlist, error) {
 	if mode == "client" {
-		// Client mode has no echo responder. -allow's value is never parsed here:
-		// parsing it made `-mode=client -allow=bogus` print the "-allow set but
-		// ignored" warning and then exit 1 on the unparsable entry.
+		// No echo responder here: -allow is never parsed.
 		return prober.ParseAllowlist("")
 	}
-	// The echo responder refuses to run without an explicit -allow list, so
-	// spoofed/unauthorised sources can neither reflect datagrams nor grow
-	// metric label cardinality. Mesh mode derives it from the targets file
-	// instead: every peer the agent probes is allowed to probe it back, and the
-	// self target was already dropped by BuildProberConfig. -allow still contributes,
-	// so a mesh can also allow extra CIDRs explicitly.
+	// Fail-closed without -allow. Mesh mode derives the peers it probes; -allow
+	// still contributes extra CIDRs.
 	allowSpec := *Default.Allow
 	if MeshAllowFromTargets() {
 		if len(cfg.Targets) == 0 {
-			// Server-only mode never loads the targets file, and a file that
-			// lists only this site has no peers left after the self filter:
-			// name that instead of falling through to the generic
-			// "requires -allow" refusal, which hides why the flag had no
-			// effect.
+			// Server mode loads no targets, and a self-only file has no peers left.
 			return nil, errors.New("-allow-from-targets: no peers to derive an allowlist from (the targets file is empty or lists only this -source); run client/both with a mesh targets file, or pass -allow")
 		}
 		derived, err := prober.AllowEntriesFromTargets(cfg.Targets)

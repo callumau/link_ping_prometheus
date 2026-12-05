@@ -10,17 +10,13 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// setDontFragment turns the socket into a PMTUD prober: datagrams larger than
-// the path can carry are dropped by the kernel/routers instead of being silently
-// fragmented, so a no-echo at size N means "the path does not survive N". IPv4
-// via IP_MTU_DISCOVER=PMTUDISC_DO, IPv6 via IPV6_MTU_DISCOVER=PMTUDISC_DO. No
-// ICMP involved: survival is inferred purely from echo/no-echo.
+// setDontFragment sets the DF bit (PMTUDISC_DO), so an oversized datagram is
+// dropped instead of fragmented and a no-echo at size N means the path does not
+// survive N. Survival is inferred from echo/no-echo, not ICMP.
 func setDontFragment(conn net.Conn) error {
 	sc, ok := conn.(syscallConn)
 	if !ok {
-		// Comma-ok, not a bare assertion: a caller handing us a non-*net.UDPConn
-		// must get a bounded error (the sweep disables itself with a warning),
-		// never a panic in the probe loop.
+		// Comma-ok, not a bare assertion: the sweep disables itself, never panics.
 		return fmt.Errorf("setDontFragment: %T does not implement SyscallConn", conn)
 	}
 	rc, err := sc.SyscallConn()

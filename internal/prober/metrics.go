@@ -6,14 +6,9 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
-// RTTBuckets are the explicit histogram buckets for link_rtt_seconds. Fixed
-// values (not generated) avoid floating-point label artifacts. They span
-// sub-100ms LAN links up to the RTO cap (DefaultMaxRTO = 3s); the 3s edge keeps
-// samples from degraded-but-alive links out of +Inf so histogram_quantile stays
-// exact. One exception, deliberately left to +Inf: a link whose SRTT exceeds 1.5s
-// applies a timeout ABOVE the 3s cap (CurrentRTO floors at 2*SRTT so such links
-// are not falsely timed out), and its late-but-real samples land in +Inf — see
-// the RTOEstimate Help text.
+// RTTBuckets are the explicit link_rtt_seconds buckets, spanning LAN links up to
+// the 3s RTO cap so histogram_quantile stays exact. Samples above it (an applied
+// RTO above the cap, or an echo late by up to one interval) land in +Inf.
 var RTTBuckets = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 3.0}
 
 // Prometheus metric descriptors. All use the label set {source, target, address}.
@@ -58,26 +53,21 @@ var (
 		Name: "link_probes_inflight",
 		Help: "Current number of probes sent but waiting for a response or timeout. Grows during stalls.",
 	}, []string{"source", "target", "address"})
-	// RTTSeconds is a classic histogram with explicit buckets. Quantiles and
-	// means are derived in PromQL via rate()/histogram_quantile() so any time
-	// window can be queried.
+	// Quantiles and means are derived in PromQL via histogram_quantile().
 	RTTSeconds = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Name:    "link_rtt_seconds",
 		Help:    "Round-trip time in seconds. Samples beyond the largest finite bucket (3s) are those that outlived the 3s RTO cap: a link whose applied RTO exceeds 3s (SRTT above 1.5s), a fixed -timeout above 3s, or simply an echo that missed its RTO by up to one probe interval (the deadline is the first tick after it expires).",
 		Buckets: RTTBuckets,
 	}, []string{"source", "target", "address"})
-	// JitterSeconds is the smoothed RTT jitter (RFC 3550 §6.4.1:
-	// J += (|D(i-1,i)| - J)/16) computed from consecutive probe RTT deltas. The
-	// estimate resets after any gap in sequence numbers (a timed-out probe), so
-	// link recovery never spikes the gauge.
+	// JitterSeconds is smoothed RTT jitter (RFC 3550 §6.4.1), reset after any
+	// sequence gap so recovery never spikes it.
 	JitterSeconds = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "link_rtt_jitter_seconds",
 		Help: "Smoothed RTT jitter in seconds (RFC 3550, consecutive RTT deltas). Resets to 0 on the first echo after a sequence gap (a timed-out probe), so recovery never feeds an artificial spike into the estimate; during a full outage the gauge holds its last value until that echo arrives.",
 	}, []string{"source", "target", "address"})
 	LinkUp = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "link_up",
-		// keep in sync with LinkUpMissThreshold — test/metrics_test.go pins the
-		// Help text to the constant so they cannot silently diverge.
+		// Keep in sync with LinkUpMissThreshold: test/metrics_test.go pins the text.
 		Help: "1 while probes are getting echoes, 0 after 3 consecutive probes time out (LinkUpMissThreshold). A single lost probe or brief stall does not flap the state.",
 	}, []string{"source", "target", "address"})
 	RTOEstimate = prometheus.NewGaugeVec(prometheus.GaugeOpts{
@@ -120,8 +110,7 @@ var (
 
 var registerOnce sync.Once
 
-// InitMetrics registers all Prometheus metrics with the global registry.
-// Safe to call multiple times; registration happens exactly once.
+// InitMetrics registers every metric once; safe to call repeatedly.
 func InitMetrics() {
 	registerOnce.Do(func() {
 		prometheus.MustRegister(
@@ -135,11 +124,8 @@ func InitMetrics() {
 	})
 }
 
-// SeedMetrics initialises every metric series for each target so they all
-// surface in /metrics output even before the first event. Resolving a target's
-// handles via newTargetMetrics creates the series; no explicit zero write is
-// needed. source is the topology label applied to every series (e.g. the local
-// datacenter).
+// SeedMetrics creates every series for each target so they surface in /metrics
+// before the first event.
 func SeedMetrics(source string, targets []Target) {
 	for _, t := range targets {
 		_ = newTargetMetrics(source, t)

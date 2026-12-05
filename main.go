@@ -1,13 +1,6 @@
-// Command link_ping_prometheus is a UDP echo probing agent that exposes
-// Prometheus metrics for latency, packet loss, and jitter.
-//
-// It operates in three modes:
-//   - server: runs a UDP echo responder that validates a magic header.
-//   - client: sends periodic probes to targets, recording RTT and loss.
-//   - both: runs server and client simultaneously.
-//
-// Adaptive RTO (RFC 6298) adjusts timeouts based on measured link
-// quality when -adaptive is enabled (default). UDP has no
+// Command link_ping_prometheus is a UDP echo probing agent exposing Prometheus
+// metrics for latency, packet loss and jitter: -mode=server runs the echo
+// responder, -mode=client probes targets, -mode=both does both. UDP has no
 // retransmission, so the loss ratio is true network loss.
 package main
 
@@ -57,7 +50,7 @@ func main() {
 		}
 		defer sink.Close()
 		logRepaired = repaired
-		// Wrap only the file sink before MultiWriter (stdout may be invalid under SCM).
+		// Wrap only the file sink: stdout may be invalid under the SCM.
 		logSink = logging.NewCountedWriter(sink)
 		logW = io.MultiWriter(logSink, os.Stdout)
 	}

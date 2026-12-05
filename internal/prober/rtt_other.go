@@ -2,14 +2,12 @@
 
 package prober
 
-// qpcNow is the Windows-only high-resolution RTT clock (see rtt_windows.go); on
-// unix the wall clock's nanosecond resolution is the measurement basis.
+// qpcNow is unavailable outside Windows: the wall clock is the RTT basis.
 func qpcNow() (uint64, bool) {
 	return 0, false
 }
 
-// qpcSeconds is unreachable on unix (qpcNow always reports unavailable); returning
-// 0 keeps a hypothetically mismatched pair from fabricating an RTT.
+// qpcSeconds is unreachable outside Windows; 0 cannot fabricate an RTT.
 func qpcSeconds(delta uint64) float64 {
 	return 0
 }

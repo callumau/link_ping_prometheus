@@ -18,20 +18,14 @@ func MetricsAuth(user, pass string, next http.Handler) http.Handler {
 	if user == "" {
 		return next
 	}
-	// Hash the reference credentials once at handler creation; the
-	// request-path hashes are computed per request.
+	// Hash the reference credentials once, not per request.
 	uhRef, phRef := sha256.Sum256([]byte(user)), sha256.Sum256([]byte(pass))
-	// lastAuthLog throttles the failure warning to once per minute: an
-	// unauthenticated scanner must not be able to flood the log. The
-	// counter still records every failure. It stores elapsed nanoseconds
-	// SINCE epoch (monotonic), never a wall-clock reading: a clock step
-	// backwards would otherwise suppress every warning until the step was
-	// repaid, and a step forwards would let a burst through.
+	// lastAuthLog throttles the warning to once per minute; the counter still
+	// records every failure. Stores elapsed nanoseconds since epoch (monotonic),
+	// never a wall-clock reading, which a clock step could skew either way.
 	var lastAuthLog atomic.Int64
-	// Measured from handler creation, not from the zero time.
 	epoch := time.Now()
-	// Seeded one full window in the past so the FIRST failure always logs
-	// immediately, however soon after startup it arrives.
+	// Seeded one window back so the FIRST failure logs immediately.
 	lastAuthLog.Store(-int64(time.Minute))
 	const (
 		authFailWindow   = time.Minute
@@ -47,8 +41,8 @@ func MetricsAuth(user, pass string, next http.Handler) http.Handler {
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u, p, ok := r.BasicAuth()
-		// Hash before comparing: ConstantTimeCompare returns immediately on
-		// length mismatch, which would otherwise leak credential length.
+		// Hash before comparing: ConstantTimeCompare returns early on a length
+		// mismatch, which would leak credential length.
 		uh, ph := sha256.Sum256([]byte(u)), sha256.Sum256([]byte(p))
 		if !ok || subtle.ConstantTimeCompare(uh[:], uhRef[:]) != 1 || subtle.ConstantTimeCompare(ph[:], phRef[:]) != 1 {
 			prober.MetricsAuthFailures.Inc()

@@ -6,9 +6,9 @@ import (
 	"os"
 )
 
-// VerifyExistingRegular opens an existing path through a symlink/non-regular/SameFile/owner
-// provenance chain, binding all checks to the returned open descriptor.
-// If maxBytes > 0, files larger than maxBytes are refused before reading.
+// VerifyExistingRegular opens an existing path through a symlink, non-regular,
+// SameFile and owner provenance chain, binding every check to the open
+// descriptor. maxBytes > 0 refuses larger files before reading.
 func VerifyExistingRegular(path string, maxBytes int64, open func(string) (*os.File, error)) (*os.File, os.FileInfo, error) {
 	li, err := os.Lstat(path)
 	if err != nil {
@@ -47,8 +47,8 @@ func VerifyExistingRegular(path string, maxBytes int64, open func(string) (*os.F
 	return f, fi, nil
 }
 
-// ReadFileWith reads an operator-supplied file enforcing TrustOptions (Windows
-// DACL read/write restrictions) in addition to the standard provenance chain.
+// ReadFileWith reads an operator-supplied file, enforcing TrustOptions (Windows
+// DACL) on top of the standard provenance chain.
 func ReadFileWith(path string, maxBytes int64, opts TrustOptions) ([]byte, os.FileInfo, error) {
 	f, fi, err := VerifyExistingRegular(path, maxBytes, openTrustedFile)
 	if err != nil {
@@ -58,9 +58,8 @@ func ReadFileWith(path string, maxBytes int64, opts TrustOptions) ([]byte, os.Fi
 	if err := checkTrustedDACL(f, opts); err != nil {
 		return nil, nil, fmt.Errorf("file %q %w", path, err)
 	}
-	// maxBytes <= 0 means "no limit" (VerifyExistingRegular's documented
-	// contract): LimitReader with a non-positive n reads NOTHING, so the
-	// unbounded case must not go through it.
+	// maxBytes <= 0 means no limit; LimitReader with a non-positive n reads
+	// NOTHING, so the unbounded case must not go through it.
 	if maxBytes <= 0 {
 		data, err := io.ReadAll(f)
 		if err != nil {

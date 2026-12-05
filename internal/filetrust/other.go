@@ -14,8 +14,8 @@ func openTrustedFile(path string) (*os.File, error) {
 
 func checkTrustedDACL(*os.File, TrustOptions) error { return nil }
 
-// CheckOwner refuses a file owned by an account other than root or this process,
-// because an owner retains implicit permission to widen access later.
+// CheckOwner refuses a file owned by anything but root or this process: an owner
+// can widen access later.
 func CheckOwner(f *os.File) error {
 	fi, err := f.Stat()
 	if err != nil {

@@ -9,27 +9,17 @@ import (
 	"time"
 )
 
-// maxConsecutiveReadFails bounds successive UNEXPECTED socket Read errors in
-// the reader goroutine. ICMP-derived errors are classified out (see
-// isPeerUnreachable) because a down peer is a normal monitoring condition; what
-// remains is a genuinely misbehaving socket, which must not spin the reader at
-// Debug level forever — the reader exits and the main loop re-dials.
+// maxConsecutiveReadFails bounds UNEXPECTED read errors: the reader then exits and
+// the main loop re-dials.
 const maxConsecutiveReadFails = 10
 
-// readerReadArm bounds one read deadline so a reader parked in Read notices a
-// cancelled context (and teardown can join it) within a bounded wait.
+// readerReadArm bounds one read deadline so a parked reader notices cancellation.
 const readerReadArm = 500 * time.Millisecond
 
 // isPeerUnreachable reports whether err is an ICMP-derived peer/path failure
-// rather than a local socket failure. On a connected UDP socket these arrive as
-// ECONNREFUSED (Linux port-unreachable), ECONNRESET (Windows reports the same
-// condition this way) or EHOSTUNREACH/ENETUNREACH (a router replied with
-// unreachable). The probe times out naturally and must keep its reader.
-//
-// The errno set is per-platform (peerUnreachableErrnos in the unreachable_*.go
-// files): Windows reports raw winsock codes, so a single cross-platform list
-// built from the portable syscall constants would compile everywhere and never
-// match there.
+// rather than a local socket failure. The errno set is per-platform (see
+// unreachable_*.go): Windows reports raw winsock codes the portable constants
+// never match.
 func isPeerUnreachable(err error) bool {
 	for _, target := range peerUnreachableErrnos {
 		if errors.Is(err, target) {
@@ -42,24 +32,17 @@ func isPeerUnreachable(err error) bool {
 type response struct {
 	seq uint64
 	ts  uint64
-	// recvAt is the receive instant as a time.Time, NOT UnixNano: the monotonic
-	// reading it carries is what makes the RTT subtraction immune to a
-	// wall-clock step (a `date`/NTP jump or a VM snapshot restore while a probe
-	// is in flight produced a NEGATIVE sample, corrupting the histogram sum and
-	// the RTO estimator).
+	// recvAt is a time.Time, not UnixNano: its monotonic reading keeps the RTT
+	// subtraction immune to a wall-clock step.
 	recvAt time.Time
-	// recvQPC is the same instant on the high-resolution Windows counter
-	// (0 when unavailable); the wall clock alone is interrupt-time quantized
-	// there, which computed sub-quantum RTTs as exactly 0.
+	// recvQPC is the same instant on the Windows counter (0 when unavailable): the
+	// wall clock there is interrupt-time quantized.
 	recvQPC   uint64
 	corrupted bool
 }
 
-// sentStamp carries the send-time markers for one in-flight probe: sentAt is
-// the instant the RTT and the timeout sweep use (it carries the monotonic
-// reading, so a wall-clock step cannot move it), sentNS is the wire timestamp
-// the echo must byte-equal, and qpc is the same instant on the Windows
-// high-resolution counter.
+// sentStamp carries one in-flight probe's send markers: sentAt (monotonic, used
+// by RTT and the timeout sweep), sentNS (the wire nonce), and qpc.
 type sentStamp struct {
 	sentAt time.Time
 	sentNS int64
@@ -68,45 +51,36 @@ type sentStamp struct {
 
 func (l *echoLoop) runReader() {
 	defer close(l.readerDone)
-	// Same panic contract as the echo loop: a reader panic is per-event
-	// corruption, not a link condition. close(readerDone) still fires, so the
-	// main loop re-dials via the errReaderDead path instead of probing into a
-	// void, and the failure is counted and logged at Error.
+	// A reader panic is per-event corruption: close(readerDone) still fires, so the
+	// main loop re-dials via errReaderDead.
 	defer func() {
 		if r := recover(); r != nil {
 			l.logger.Error("Panic in UDP reader; stopping reader", "panic", r)
 			l.m.internalPanic.Inc()
 		}
 	}()
-	// Read into a buffer larger than the payload so an oversized datagram is not
-	// silently truncated to PayloadSize by the kernel and mistaken for a valid
-	// probe (Read truncates to the buffer).
+	// Larger than the payload, so an oversized datagram is not truncated into a
+	// valid probe.
 	buf := make([]byte, MaxDatagramSize)
-	// Scratch for regenerating the expected payload pattern, reused across
-	// packets (single reader goroutine).
+	// Scratch for the expected payload pattern, reused across packets.
 	var payloadScratch []byte
 	if l.cfg.Payload > 0 {
 		payloadScratch = make([]byte, l.cfg.Payload)
 	}
-	// One reusable HMAC state for the reader goroutine (the send loop has its
-	// own; crypto/hmac state is not safe for concurrent use).
+	// The reader's own HMAC state: hmac is not safe for concurrent use.
 	var rMac *probeMACer
 	if l.cfg.EchoSecret != "" {
 		rMac = newProbeMACer(l.cfg.EchoSecret)
 	}
 	deadlineFails := 0
-	// readFails bounds consecutive non-timeout Read errors: they can be
-	// persistent (a dead interface surfaces each poll as an error). Reset on any
-	// successful read or timeout.
+	// Bounds consecutive non-timeout read errors.
 	readFails := 0
 	for {
 		if l.ctx.Err() != nil {
 			return
 		}
 		if err := l.conn.SetReadDeadline(time.Now().Add(readerReadArm)); err != nil {
-			// A deadline that cannot be set means the socket is unusable;
-			// bail out instead of hot-spinning on a guaranteed error. The
-			// periodic reconnect re-creates the reader.
+			// An unusable socket: bail out instead of hot-spinning.
 			deadlineFails++
 			if deadlineFails >= 3 {
 				l.logger.Error("SetReadDeadline persistently failing; stopping reader", "err", err)
@@ -125,19 +99,14 @@ func (l *echoLoop) runReader() {
 			if errors.Is(err, net.ErrClosed) || l.ctx.Err() != nil {
 				return
 			}
-			// ICMP-derived errors (port unreachable / host or net unreachable —
-			// Windows reports the port case as a reset) are the NORMAL signal that
-			// the far end or a hop is down: the probe simply times out. They must
-			// not count as reader failures, or a legitimately DOWN target would
-			// kill its reader once a second and flood the log with Errors for a
-			// state the monitor is supposed to report calmly.
+			// ICMP-derived: the far end is down and the probe times out. Not a reader
+			// failure, or a down target would flood the log.
 			if isPeerUnreachable(err) {
 				readFails = 0
 				l.logger.Debug("UDP read error (peer unreachable); probe will time out", "err", err)
 				continue
 			}
-			// Anything else persistent is unexpected: bound it so the reader
-			// cannot spin at Debug level forever.
+			// Anything else persistent is unexpected: bound it.
 			readFails++
 			if readFails >= maxConsecutiveReadFails {
 				l.logger.Error("Persistent UDP read errors; stopping reader",
@@ -148,10 +117,8 @@ func (l *echoLoop) runReader() {
 			continue
 		}
 		readFails = 0
-		// Stamp the receive instant BEFORE any validation: the size, magic and
-		// HMAC gates cost 1-3us of SHA-256, which is material on LAN RTTs and
-		// would bias every sample by that amount. Everything after this line is
-		// our own filtering, not time on the wire.
+		// Stamp BEFORE validation: the SHA-256 checks cost microseconds, material on
+		// LAN RTTs.
 		recvAt := time.Now()
 		recvQPC, _ := qpcNow()
 		if n != l.expectedSize {
@@ -163,32 +130,21 @@ func (l *echoLoop) runReader() {
 
 		seq := binary.LittleEndian.Uint64(buf[8:16])
 		ts := binary.LittleEndian.Uint64(buf[16:24])
-		// Verify under the coverage this client SENT with, never a fallback: the
-		// server echoes the frame unmodified, so an echo can only carry the tag
-		// we wrote. A full-frame frame is either echoed intact (the dual-accept
-		// server) or never echoes at all (a v0.7 header-only server rejects it),
-		// which is why -hmac-coverage=header is the documented escape hatch for
-		// a v0.7 peer.
+		// Verify under the coverage this client SENT with, never a fallback.
 		if rMac != nil && !rMac.verify(buf[:n], seq, ts, l.cfg.HmacCoverage) {
 			continue
 		}
 		resp := response{seq: seq, ts: ts, recvAt: recvAt, recvQPC: recvQPC}
 		if l.cfg.Payload > 0 {
-			// Validate the echoed payload byte-for-byte against the pattern
-			// regenerated from the frame's own seq/ts.
+			// Validate the echoed payload against the regenerated pattern.
 			plOff := probeHeaderSize(l.cfg.EchoSecret)
 			fillPayload(payloadScratch, seq, ts)
 			resp.corrupted = !bytes.Equal(payloadScratch, buf[plOff:plOff+l.cfg.Payload])
 		}
 
-		// Push with PRIORITY over cancellation: this select must not gamble on
-		// the random case pick when both the channel and ctx.Done are ready — an
-		// echo already parsed and then dropped here would be swept as a timeout
-		// at loop exit (fabricated loss on a probe the link answered). respCh is
-		// sized to the pending-window cap, so a non-blocking send has room on
-		// every realistic path; the blocking fallback exists only for the
-		// pathological full-channel case, where the done/ctx branches still bound
-		// the reader.
+		// Push with priority over cancellation: a random case pick could drop an
+		// already-parsed echo, which exit accounting would sweep as fabricated loss.
+		// respCh is sized to the pending-window cap.
 		select {
 		case l.respCh <- resp:
 		default:

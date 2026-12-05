@@ -8,17 +8,14 @@ import (
 	"time"
 )
 
-// runClientDoneKey carries the RunClient root context's Done channel into every
-// probe-loop context, so an exiting loop can distinguish "the process is
-// shutting down" from "this loop was cancelled for a restart" — the
-// distinction the echo loop's exit accounting depends on.
+// runClientDoneKey carries RunClient's Done channel into every loop context, so an
+// exiting loop can tell shutdown from restart.
 type runClientDoneKey struct{}
 
 func runClientShuttingDown(ctx context.Context) bool {
 	d, ok := ctx.Value(runClientDoneKey{}).(<-chan struct{})
 	if !ok || d == nil {
-		// Defensive: no marker means no root to consult. Treat as shutdown
-		// (inflight-only accounting) — the conservative choice.
+		// No marker means no root to consult: treat as shutdown (conservative).
 		return true
 	}
 	select {
@@ -29,15 +26,12 @@ func runClientShuttingDown(ctx context.Context) bool {
 	}
 }
 
-// stragglerStopTimeout bounds how long RunClient waits for a removed or
-// changed target's probe loop to join before leaving it stopped. A var so
-// tests can lower it.
+// stragglerStopTimeout bounds how long RunClient waits for a stopped loop to
+// join. A var so tests can lower it.
 var stragglerStopTimeout = 5 * time.Second
 
-// stragglerReLogInterval re-asserts the stranded-target state at Warn level: a
-// permanently wedged probe loop leaves its target silently unprobed, and one
-// Error line at mark time is invisible to log-frequency alerting. A var so
-// tests can shorten it.
+// stragglerReLogInterval re-asserts the stranded-target state at Warn level; a var
+// so tests can shorten it.
 var stragglerReLogInterval = time.Minute
 
 type runningTarget struct {
@@ -51,27 +45,17 @@ type joinTarget struct {
 	done chan struct{}
 }
 
-// supervisor manages per-target probe goroutines across hot reloads. Keyed by
-// target name so the targets file can be reloaded (SIGHUP, poll interval, or
-// injected ReloadSignal) without restarting the process.
+// supervisor manages per-target probe goroutines across hot reloads.
 type supervisor struct {
 	ctx  context.Context
 	cfg  Config
 	live map[string]runningTarget
 
-	// stragglers maps a name whose old probe loop did NOT join within
-	// stragglerStopTimeout to that OLD loop (whose Target carries the labels a
-	// purge needs). Such a loop may still be writing that target's series, so
-	// a later reload must NOT start a second loop for the name — two loops on
-	// one target double-count link_probes_sent_total and break the loss ratio.
-	// The entry is removed here once the loop has actually exited (freed), and
-	// only then is the name's fate decided.
-	//
-	// Supervisor-goroutine only, like live and desired: markStraggler's helper
-	// goroutine merely waits on r.done and signals freed.
+	// stragglers maps a name whose old loop missed stragglerStopTimeout to that OLD
+	// loop: it may still write the series, so no second loop may start for the name
+	// (two loops double-count sent). Supervisor-goroutine only.
 	stragglers map[string]runningTarget
-	// desired mirrors the target set currently in force, and freed reports a
-	// straggler whose loop has exited.
+	// desired mirrors the set in force; freed reports an exited straggler.
 	desired []Target
 	freed   chan string
 }
@@ -87,19 +71,14 @@ func newSupervisor(ctx context.Context, cfg Config) *supervisor {
 }
 
 // markStraggler records name until its timed-out loop exits, then wakes the
-// supervisor. Everything else — purging, /status removal, restarting the
-// replacement — is decided THERE, because both the desired set and the target's
-// absence can change while the old loop is still winding down.
+// supervisor, which decides the purge and any replacement.
 func (s *supervisor) markStraggler(name string, r runningTarget) {
 	s.cfg.Status.MarkStraggler(name, true)
 	s.stragglers[name] = r
 	go func() {
 		<-r.done
-		// Deliberately a BLOCKING send: a dropped wake-up could leave this name
-		// permanently unprobed if its exit raced the supervisor's apply. The
-		// channel buffers one value, and the supervisor always returns to its
-		// select (apply joins every cancelled loop under ONE shared
-		// stragglerStopTimeout budget — see joinStopped).
+		// A BLOCKING send: a dropped wake-up could leave the name unprobed. The
+		// channel buffers one value.
 		select {
 		case s.freed <- name:
 		case <-s.ctx.Done():
@@ -108,17 +87,13 @@ func (s *supervisor) markStraggler(name string, r runningTarget) {
 	}()
 }
 
-// releaseStraggler clears one exited straggler and reproduces exactly what the
-// clean stop path does for it: a removed target loses its series and its
-// /status entry, an address change retires the old endpoint's series (the
-// replacement is seeded by the following apply), and an interval/timeout change
-// keeps them — still one endpoint, counters must stay continuous.
+// releaseStraggler clears one exited straggler, purging series as the clean stop
+// path does: removed loses its series, an address change retires the old one's,
+// an interval/timeout change keeps them.
 func (s *supervisor) releaseStraggler(name string) {
 	r, ok := s.stragglers[name]
 	delete(s.stragglers, name)
-	// Clear the flag even for a name whose snapshot was already removed (the
-	// purge path deletes the whole entry): the keep-case replacement needs an
-	// honest /status row.
+	// Clear the flag even if the snapshot is gone.
 	s.cfg.Status.MarkStraggler(name, false)
 	if !ok {
 		return
@@ -133,10 +108,7 @@ func (s *supervisor) releaseStraggler(name string) {
 	}
 }
 
-// start spawns one probe loop. Every loop context carries the RunClient
-// root context's Done channel so its exit can distinguish "the process
-// is shutting down" from "this loop was cancelled for a restart" — the
-// distinction the echo loop exit defer needs for its accounting.
+// start spawns one probe loop carrying RunClient's Done channel.
 func (s *supervisor) start(tg Target) {
 	tctx, cancel := context.WithCancel(context.WithValue(s.ctx, runClientDoneKey{}, s.ctx.Done()))
 	r := runningTarget{tg: tg, cancel: cancel, done: make(chan struct{})}
@@ -147,8 +119,7 @@ func (s *supervisor) start(tg Target) {
 	}()
 }
 
-// stopping is one target this apply() is taking down: a removed target
-// (keep=false) or a changed one (keep=true, want carries the new spec).
+// stopping is one target apply() is taking down: removed (keep=false) or changed.
 type stopping struct {
 	name string
 	r    runningTarget
@@ -156,16 +127,10 @@ type stopping struct {
 	want Target
 }
 
-// apply swaps the running set to match targets: removed targets stop and have
-// their series deleted, changed targets restart with the new values (an address
-// change also withdraws the old address's series — a retired IP must not keep
-// exporting a frozen link_up; an interval/timeout change keeps them, still the
-// same endpoint), new targets start fresh. targets must already be validated
-// (LoadTargets and Config.Validate both do).
-//
-// Every target that has to go is cancelled UP FRONT and then joined under a
-// SINGLE stragglerStopTimeout budget (the drainLive shape), so a reload that
-// replaces N targets pays one timeout instead of N sequential ones.
+// apply swaps the running set to targets (already validated): removed targets
+// stop and lose their series, changed ones restart (an address change retires the
+// old series), new ones start. Every departing target is cancelled UP FRONT and
+// joined under a single stragglerStopTimeout budget.
 func (s *supervisor) apply(targets []Target) {
 	if s.ctx.Err() != nil {
 		return
@@ -176,7 +141,7 @@ func (s *supervisor) apply(targets []Target) {
 		want[tg.Name] = tg
 	}
 
-	// Phase 1: decide and cancel, so every loop winds down at the same instant.
+	// Phase 1: decide and cancel.
 	var stops []stopping
 	for name, r := range s.live {
 		w, ok := want[name]
@@ -188,15 +153,11 @@ func (s *supervisor) apply(targets []Target) {
 		stops = append(stops, stopping{name: name, r: r, keep: ok, want: w})
 	}
 
-	// Phase 2: join them all under one shared budget. Removed targets have
-	// already had their series purged by joinStopped.
+	// Phase 2: join them all under one shared budget.
 	s.joinStopped(stops)
 
-	// Phase 3: withdraw the old endpoint's series for joined, still-wanted
-	// targets whose address changed. A different address is a DIFFERENT
-	// endpoint, so a retired IP would otherwise keep exporting its last
-	// link_up=1 for the life of the process. An interval/timeout change keeps
-	// the series: still one endpoint, so its counters must stay continuous.
+	// Phase 3: withdraw the old series for a still-wanted target whose address
+	// changed — a retired IP would otherwise export its last link_up=1 forever.
 	for _, st := range stops {
 		if !st.keep {
 			continue
@@ -212,10 +173,7 @@ func (s *supervisor) apply(targets []Target) {
 	if s.ctx.Err() != nil {
 		return
 	}
-	// Phase 1 already removed every stopped target from live, so anything
-	// still missing is a changed or new target to (re)start. A straggler is
-	// skipped until releaseStraggler clears it: two loops on one target would
-	// double-count sent and break the loss ratio.
+	// Everything still missing is a changed or new target to (re)start.
 	for _, tg := range targets {
 		if _, straggler := s.stragglers[tg.Name]; straggler {
 			continue
@@ -227,14 +185,9 @@ func (s *supervisor) apply(targets []Target) {
 	}
 }
 
-// joinStopped waits for every target apply() cancelled, all under ONE shared
-// stragglerStopTimeout budget rather than one timeout per target. A loop that
-// misses it may still be writing that target's series, so a replacement must
-// NOT be started for its name: it is recorded as a straggler, and the purge is
-// handed to a goroutine that waits for the loop to exit — the timeout path
-// itself must not block a reload forever. The purge mirrors the clean path:
-// withdraw the old series on a removal or an address change, keep it for an
-// interval/timeout change (still one endpoint, counters must stay continuous).
+// joinStopped waits for every target apply cancelled under ONE shared budget. A
+// loop that misses it becomes a straggler (no replacement) and its purge is
+// handed to the goroutine waiting for its exit.
 func (s *supervisor) joinStopped(stops []stopping) {
 	if len(stops) == 0 {
 		return
@@ -255,9 +208,8 @@ func (s *supervisor) joinStopped(stops []stopping) {
 			}
 		}
 		if !joined {
-			// Prefer a real exit over the budget: a loop that finished at the
-			// instant the timer fired (or while an earlier target was joined) is
-			// not a straggler and must not be logged or counted as one.
+			// Prefer a real exit: a loop that finished as the timer fired is not a
+			// straggler.
 			select {
 			case <-st.r.done:
 				joined = true
@@ -284,26 +236,21 @@ func (s *supervisor) reload() {
 	}
 	targets, err := LoadTargets(s.cfg.TargetsPath)
 	if err != nil {
-		// A broken file mid-edit must never take the monitor down:
-		// keep probing the previous set.
+		// A broken file mid-edit must not take the monitor down.
 		slog.Error("Targets reload failed; keeping previous targets", "path", s.cfg.TargetsPath, "err", err)
 		return
 	}
 	if s.cfg.SkipSelf {
-		// Mesh mode: the shared file lists every site including this one, and
-		// a reload must drop self exactly as the initial load did.
+		// The shared mesh file lists every site: drop self as the initial load did.
 		targets = FilterSelfTargets(targets, s.cfg.Source)
 	}
-	// The effective-window check needs the GLOBAL interval/timeout, so it cannot
-	// live in LoadTargets.
+	// The effective-window check needs the GLOBAL interval/timeout.
 	if err := validatePendingWindow(s.cfg.BaseInterval, s.cfg.BaseTimeout, targets); err != nil {
 		slog.Error("Targets reload rejected (in-flight window too large); keeping previous targets", "path", s.cfg.TargetsPath, "err", err)
 		return
 	}
 	if len(targets) == 0 {
-		// Respect the operator's intent (an empty array means "probe nothing"),
-		// but name the consequence so a half-written file that parses as [] is
-		// loud rather than silent.
+		// An empty array means "probe nothing", but say so loudly.
 		slog.Warn("Targets file is empty; ALL probing stopped and every target's series will be purged",
 			"path", s.cfg.TargetsPath)
 	}
@@ -313,9 +260,7 @@ func (s *supervisor) reload() {
 
 func joinBounded(ctx context.Context, kind string, targets []joinTarget) {
 	for i, jt := range targets {
-		// Prefer a real exit over the budget: a loop that finished at the
-		// instant the bound expired is not stuck and must not be reported as
-		// one. Never block here — the budget may already be spent.
+		// Prefer a real exit over the budget; never block here.
 		select {
 		case <-jt.done:
 			continue
@@ -324,9 +269,7 @@ func joinBounded(ctx context.Context, kind string, targets []joinTarget) {
 		select {
 		case <-jt.done:
 		case <-ctx.Done():
-			// Collect only the loops that are STILL running: the earlier ones
-			// joined, and a loop that exited while we were deciding is not
-			// abandoned either.
+			// Collect only the loops still running.
 			stuck := make([]string, 0, len(targets)-i)
 			for _, rest := range targets[i:] {
 				select {
@@ -344,13 +287,10 @@ func joinBounded(ctx context.Context, kind string, targets []joinTarget) {
 	}
 }
 
-// drainLive waits for every live loop and any straggler up to
-// stragglerStopTimeout so a wedged socket op cannot hang SIGTERM/Stop
-// indefinitely. Each loop joins its own MTU sweep before returning.
+// drainLive waits for every live loop and straggler up to stragglerStopTimeout, so
+// a wedged socket op cannot hang SIGTERM/Stop.
 func (s *supervisor) drainLive() {
-	// Created here, not at RunClient scope: a deadline started at startup would
-	// already have expired by drain time. ONE deadline shared by both joins, so
-	// the drain costs the bound in total rather than per pass.
+	// ONE deadline shared by both joins.
 	ctx, cancel := context.WithTimeout(context.Background(), stragglerStopTimeout)
 	defer cancel()
 
@@ -367,9 +307,7 @@ func (s *supervisor) drainLive() {
 	joinBounded(ctx, "straggler", stragglerJoins)
 }
 
-// warnStragglers re-states the stranded-target set at Warn level so a
-// permanently wedged loop is visible to log alerting for as long as the target
-// stays unprobed, not just at mark time.
+// warnStragglers re-states the stranded-target set at Warn level.
 func (s *supervisor) warnStragglers() {
 	names := make([]string, 0, len(s.stragglers))
 	for name := range s.stragglers {
@@ -378,15 +316,13 @@ func (s *supervisor) warnStragglers() {
 	if len(names) == 0 {
 		return
 	}
-	// Map iteration order is random: sorting makes a re-log of the same set
-	// diffable instead of looking like a different target set each time.
+	// Sorted so a re-log of the same set is diffable.
 	slices.Sort(names)
 	slog.Warn("Probe targets stranded: loop did not exit in time; target is not being probed",
 		"targets", strings.Join(names, ","), "count", len(names))
 }
 
-// RunClient starts probe loops for every target in cfg.Targets. Each
-// target is probed in its own goroutine. Blocks until ctx is cancelled.
+// RunClient starts a probe loop per target and handles hot reloads.
 func RunClient(ctx context.Context, cfg Config) error {
 	if err := cfg.Validate(); err != nil {
 		return err
@@ -398,14 +334,13 @@ func RunClient(ctx context.Context, cfg Config) error {
 	s.apply(cfg.Targets)
 
 	if cfg.ReloadSignal == nil && (cfg.ReloadInterval <= 0 || cfg.TargetsPath == "") {
-		// Wait on ctx explicitly; drainLive applies its own bounded deadline and belongs only to shutdown.
+		// No reload path: wait for shutdown.
 		<-ctx.Done()
 		s.drainLive()
 		return nil
 	}
 
-	// Started only on the reload path that consumes it, so a plain run does
-	// not carry an active ticker nothing selects on.
+	// Only on the reload path, so a plain run carries no idle ticker.
 	stragglerReLog := time.NewTicker(stragglerReLogInterval)
 	defer stragglerReLog.Stop()
 
@@ -431,9 +366,8 @@ func RunClient(ctx context.Context, cfg Config) error {
 		case <-stragglerReLog.C:
 			s.warnStragglers()
 		case name := <-s.freed:
-			// A timed-out loop finally exited. Resolve it against the CURRENT
-			// desired set, then re-apply so a still-wanted target gets its
-			// replacement loop now that the straggler flag is cleared.
+			// A timed-out loop exited: resolve it against the desired set, then
+			// re-apply so a still-wanted target gets its replacement.
 			s.releaseStraggler(name)
 			s.apply(s.desired)
 		}

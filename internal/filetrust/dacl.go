@@ -2,14 +2,13 @@ package filetrust
 
 import "fmt"
 
-// TrustOptions selects the Windows DACL rule enforced when a trusted file is
-// opened. On unix, callers check POSIX mode bits directly.
+// TrustOptions selects the Windows DACL rule enforced for a trusted file; on unix
+// callers check POSIX mode bits directly.
 type TrustOptions struct {
 	// DenyForeignWrite refuses a DACL granting write access beyond SYSTEM,
-	// Administrators, or the current process account.
+	// Administrators or the process account.
 	DenyForeignWrite bool
-	// DenyForeignRead refuses a DACL granting read access beyond those principals.
-	DenyForeignRead bool
+	DenyForeignRead  bool
 }
 
 // Well-known SIDs (language-neutral; account names are localized).
@@ -31,8 +30,8 @@ const (
 	daclReadBits  = 0x0001 | 0x0008 | 0x0080 | 0x00020000 | 0x80000000 | 0x10000000
 )
 
-// isNonGrantACEType reports Windows ACE types that only deny, audit, alarm, or
-// carry metadata labels rather than granting access. Unknown types fail closed.
+// isNonGrantACEType reports ACE types that deny, audit or only carry labels
+// rather than granting access. Unknown types fail closed.
 func isNonGrantACEType(t uint8) bool {
 	switch t {
 	case 0x01, 0x02, 0x03, 0x06, 0x07, 0x08, 0x0A, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15:
@@ -41,8 +40,8 @@ func isNonGrantACEType(t uint8) bool {
 	return false
 }
 
-// trustedDACLViolation evaluates projected ACEs against opts, failing closed on
-// NULL DACLs or unrecognized granting principals.
+// trustedDACLViolation evaluates ACEs against opts, failing closed on a NULL DACL
+// or an unrecognized granting principal.
 func trustedDACLViolation(nullDACL bool, aces []daclACE, trusted map[string]bool, opts TrustOptions) error {
 	bits := uint32(0)
 	what := ""

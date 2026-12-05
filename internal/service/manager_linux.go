@@ -7,12 +7,8 @@ import (
 	"os/exec"
 )
 
-// Linux service bridging: daemonization is done by systemd with the
-// static unit from installer/linux (no unit/init script is generated
-// here - the cross-platform renderers flagged by supply-chain scanners
-// were removed with the kardianos swap). -svc=run is a plain
-// signal-driven foreground run and -svc=start/stop are thin
-// systemctl conveniences.
+// Linux service bridging: systemd runs the static unit from installer/linux, so
+// -svc=run is a plain foreground run and start/stop are systemctl conveniences.
 
 func platformRunService(prg *Program) error {
 	return prg.RunForeground()
@@ -26,9 +22,8 @@ func platformStopService() error {
 	return exec.Command("systemctl", "stop", serviceName).Run()
 }
 
-// platformInstallService / platformUninstallService are unreachable on
-// linux (svcActionSupported refuses install/uninstall off-Windows);
-// defined so the portable dispatcher compiles.
+// Unreachable on linux (svcActionSupported refuses them); defined so the portable
+// dispatcher compiles.
 func platformInstallService(argv []string) error {
 	return fmt.Errorf("service install is Windows-only")
 }

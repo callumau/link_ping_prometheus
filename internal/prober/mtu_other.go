@@ -7,9 +7,8 @@ import (
 	"net"
 )
 
-// setDontFragment is a no-op outside Linux and Windows: the DF socket option
-// needed for meaningful MTU probing is not wired for other platforms. runMTUSweep
-// disables itself with a one-time warning when this fails.
+// setDontFragment is unsupported outside Linux and Windows; runMTUSweep then
+// disables itself with a one-time warning.
 func setDontFragment(net.Conn) error {
 	return errors.New("DF probing not supported on this platform")
 }

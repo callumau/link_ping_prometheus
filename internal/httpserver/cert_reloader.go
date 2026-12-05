@@ -12,55 +12,34 @@ import (
 	"time"
 )
 
-// certReloadRetryCooldown is how long a fingerprint whose load FAILED is
-// skipped before the pair is read again. The retry is what makes an in-place
-// repair observable: a pair fixed without touching (mtime, size) — a
-// chmod-only fix, a same-size rewrite that preserves the timestamp — keeps the
-// fingerprint the failed attempt was recorded under, so a pure memo would serve
-// the expired certificate until the files changed again, i.e. exactly the
-// silent scrape blackout the reloader exists to prevent. The cooldown keeps the
-// other side of that tradeoff: a genuinely broken renewal costs one file read
-// (and at most one Warn) per cooldown, not one per handshake. A var so tests
-// can lower it.
+// certReloadRetryCooldown is how long a failed fingerprint is skipped before the
+// pair is read again: an in-place repair preserving (mtime, size) must become
+// observable, while a broken pair costs one read per cooldown. A var for tests.
 var certReloadRetryCooldown = 30 * time.Second
 
-// metricsCertReloader serves the metrics TLS pair from a cache that is re-read
-// when either file's (mtime, size) changes, so a renewed certificate takes
-// effect without a restart. ServeTLS otherwise loads the pair exactly once: on
-// 90-day certificates plus a service that is never restarted, that one-shot load
-// is a silent scrape blackout the day the cert expires — and under the SCM the
-// resulting handshake error is invisible (stderr is discarded). Set as
-// TLSConfig.GetCertificate, which crypto/tls consults for every handshake.
+// metricsCertReloader serves the metrics TLS pair from a cache re-read when either
+// file's (mtime, size) changes, so a renewal needs no restart. Installed as
+// TLSConfig.GetCertificate.
 type metricsCertReloader struct {
 	certPath, keyPath string
 
-	reloadMu sync.Mutex // serializes disk reads/parses during an actual renewal
-	mu       sync.Mutex // guards the cached snapshot below without holding I/O
-	// cert is the pair currently served. Seeded at construction, so no
-	// handshake can ever observe an empty cache.
+	reloadMu sync.Mutex // serializes an actual renewal
+	mu       sync.Mutex // guards the cached snapshot
+	// cert is the pair currently served, seeded at construction.
 	cert *tls.Certificate
-	// loaded is the fingerprint of the pair in cert; attempted/attemptedAt are
-	// the last fingerprint a reload was tried for and when. Kept apart so a
-	// failed load is retried only after certReloadRetryCooldown rather than on
-	// every handshake, which would flood the very log the reload exists to make
-	// visible (see certReloadRetryCooldown for why the retry matters at all).
+	// loaded is the fingerprint in cert; attempted/attemptedAt record the last
+	// failed reload, retried only after certReloadRetryCooldown.
 	loaded, attempted certFingerprint
 	attemptedAt       time.Time
 	// statFailed latches the stat-error warning the same way.
 	statFailed bool
 }
 
-// maxTLSFileSize bounds a metrics TLS file. A PEM pair is a few KiB; the cap
-// stops a non-regular or runaway object from being read into memory.
+// maxTLSFileSize bounds a metrics TLS file (a PEM pair is a few KiB).
 const maxTLSFileSize = 1 << 20
 
-// LoadPair reads and validates the metrics TLS pair with the same
-// provenance rule the targets file and the log sink use. tls.LoadX509KeyPair
-// cannot be used directly: it re-resolves both paths by name with no type,
-// ownership or mode check, so a symlink at either path is followed, a FIFO
-// blocks the caller inside the reloader mutex, and a group/world-readable key
-// is accepted silently. Here the Lstat decision is bound to the descriptor
-// actually read, and the key must not be world- or group-readable.
+// LoadPair reads and validates the TLS pair with the same provenance rule as the
+// targets file: the key must not be group/world-readable.
 func LoadPair(certPath, keyPath string) (tls.Certificate, error) {
 	certPEM, err := readTrustedPairFile(certPath, false)
 	if err != nil {
@@ -92,20 +71,15 @@ func readTrustedPairFile(path string, secret bool) ([]byte, error) {
 	return data, nil
 }
 
-// certFingerprint identifies a certificate/key file pair by the metadata a
-// renewal changes. Hashing the contents would cost a full read on every
-// handshake; (mtime, size) is what rotators and `mv` in place actually touch.
+// certFingerprint identifies a pair by (mtime, size): what a renewal touches,
+// where hashing would cost a full read per handshake.
 type certFingerprint struct {
 	certMod, keyMod   time.Time
 	certSize, keySize int64
 }
 
-// fingerprintCertPair uses Lstat, not Stat: a symlink planted at either path
-// must be fingerprinted as itself. Following it would track the TARGET's
-// (mtime, size), so a rotation behind the link leaves the fingerprint unchanged
-// and the reload never fires — a silently expired certificate served until the
-// next restart. The load path refuses such a link anyway; failing the same way
-// here keeps the two consistent.
+// fingerprintCertPair uses Lstat, not Stat: a planted symlink must be
+// fingerprinted as itself, or a rotation behind it would never reload.
 func fingerprintCertPair(certPath, keyPath string) (certFingerprint, error) {
 	certInfo, err := os.Lstat(certPath)
 	if err != nil {
@@ -121,13 +95,11 @@ func fingerprintCertPair(certPath, keyPath string) (certFingerprint, error) {
 	}, nil
 }
 
-// newMetricsCertReloader loads the pair once and seeds the cache with it — the
-// same load run() performs as startup validation. A pair that will not load is
-// a startup error, never a listener that serves nothing.
+// newMetricsCertReloader loads the pair once and seeds the cache; a pair that will
+// not load is a startup error.
 func newMetricsCertReloader(certPath, keyPath string) (*metricsCertReloader, error) {
-	// Stat BEFORE loading so a rotation occurring mid-load produces a
-	// mismatching fingerprint on the next handshake instead of freezing the
-	// older certificate under the newer fingerprint.
+	// Stat BEFORE loading, so a rotation mid-load mismatches on the next handshake
+	// instead of freezing the older certificate under the newer fingerprint.
 	fp, err := fingerprintCertPair(certPath, keyPath)
 	if err != nil {
 		return nil, err
@@ -139,8 +111,8 @@ func newMetricsCertReloader(certPath, keyPath string) (*metricsCertReloader, err
 	return &metricsCertReloader{certPath: certPath, keyPath: keyPath, cert: &cert, loaded: fp, attempted: fp}, nil
 }
 
-// isFreshLocked reports whether fp matches the currently loaded pair or a
-// recently failed reload inside certReloadRetryCooldown. The caller holds r.mu.
+// isFreshLocked reports whether fp is the loaded pair or a recent failure; the
+// caller holds r.mu.
 func (r *metricsCertReloader) isFreshLocked(fp certFingerprint) (*tls.Certificate, bool) {
 	if fp == r.loaded || (fp == r.attempted && time.Since(r.attemptedAt) < certReloadRetryCooldown) {
 		return r.cert, true
@@ -148,8 +120,7 @@ func (r *metricsCertReloader) isFreshLocked(fp certFingerprint) (*tls.Certificat
 	return r.cert, false
 }
 
-// cachedIfFresh returns the cached certificate if fp matches the currently
-// loaded pair or a recently failed reload inside certReloadRetryCooldown.
+// cachedIfFresh returns the cached certificate when fp is fresh.
 func (r *metricsCertReloader) cachedIfFresh(fp certFingerprint) (*tls.Certificate, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -161,7 +132,7 @@ func (r *metricsCertReloader) GetCertificate(*tls.ClientHelloInfo) (*tls.Certifi
 	// Fingerprint outside every lock: this is two Lstat calls per handshake.
 	fp, err := fingerprintCertPair(r.certPath, r.keyPath)
 	if err != nil {
-		// Keep serving the cached pair during transient rename/stat gaps.
+		// Keep the cached pair through transient rename/stat gaps.
 		r.mu.Lock()
 		cached := r.cert
 		first := !r.statFailed
@@ -203,9 +174,7 @@ func (r *metricsCertReloader) GetCertificate(*tls.ClientHelloInfo) (*tls.Certifi
 	if err != nil {
 		cached := r.cert
 		r.mu.Unlock()
-		// A half-written renewal or a key that does not match: keep the working
-		// cert and say so once. Failing the handshake instead would black out
-		// every scrape over a transient write.
+		// A half-written renewal: keep the working cert and say so once.
 		slog.Warn("Metrics TLS certificate reload failed; keeping the previously loaded certificate",
 			"cert", r.certPath, "key", r.keyPath, "err", err)
 		return cached, nil
@@ -213,8 +182,7 @@ func (r *metricsCertReloader) GetCertificate(*tls.ClientHelloInfo) (*tls.Certifi
 	r.cert, r.loaded = &cert, fp
 	r.mu.Unlock()
 
-	// Log the served leaf so a substitution is distinguishable from a
-	// renewal: two reload lines naming only the paths look identical.
+	// Log the served leaf so a substitution is distinguishable from a renewal.
 	cn, serial := "", ""
 	if len(cert.Certificate) > 0 {
 		if leaf, err := x509.ParseCertificate(cert.Certificate[0]); err == nil {

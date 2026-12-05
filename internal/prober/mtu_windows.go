@@ -10,38 +10,23 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// ws2ipdef.h constants not exposed by x/sys/windows. IP_DONTFRAGMENT /
-// IPV6_DONTFRAG (value 14) set the DF bit while suppressing fragmentation — the
-// behavior the sweep needs ("no echo at size N = the path does not survive N").
-//
-// Both slots being 14 is CORRECT, not a copy-paste bug: unlike Linux/BSD (v6 =
-// 62), the Windows SDK's IPPROTO_IPV6 option block defines IPV6_DONTFRAG = 14,
-// mirroring the v4 slot.
+// ws2ipdef.h constants x/sys/windows does not expose. Both being 14 is CORRECT:
+// unlike Linux/BSD (v6 = 62), the Windows SDK defines IPV6_DONTFRAG = 14 too.
 const (
 	ipDontFragment = 14
 	ipv6DontFrag   = 14
 )
 
-// setDontFragment turns the socket into a PMTUD prober: datagrams larger than
-// the path can carry are dropped by the kernel/routers instead of being silently
-// fragmented, so a no-echo at size N means "the path does not survive N". No ICMP
-// involved: survival is inferred purely from echo/no-echo.
+// setDontFragment sets the DF bit, so an oversized datagram is dropped instead of
+// fragmented and a no-echo at size N means the path does not survive N.
 //
-// Windows version support, with a fallback ladder:
-//   - IP_MTU_DISCOVER/IPV6_MTU_DISCOVER (PMTUD_STATE) — Windows 10 1703+ /
-//     Server 2019+. Rich path-MTU semantics.
-//   - IP_DONTFRAGMENT/IPV6_DONTFRAG (14) — every Windows since XP / Server 2003;
-//     plain DF-bit + no local fragmentation, which covers older Server versions
-//     (2008R2/2012/2016) for IPv4 targets.
-//
-// NOTE: the PMTUDISC enum values differ from Linux — Windows IP_PMTUDISC_DO is 1
-// (Linux uses 2), so always use the x/sys/windows constants.
+// Fallback ladder: IP_MTU_DISCOVER (Windows 10 1703+/Server 2019+), else
+// IP_DONTFRAGMENT (14) on older servers. Always use the x/sys/windows constants:
+// Windows IP_PMTUDISC_DO is 1, Linux uses 2.
 func setDontFragment(conn net.Conn) error {
 	sc, ok := conn.(syscallConn)
 	if !ok {
-		// Comma-ok, not a bare assertion: a caller handing us a non-*net.UDPConn
-		// must get a bounded error (the sweep disables itself with a warning),
-		// never a panic in the probe loop.
+		// Comma-ok, not a bare assertion: the sweep disables itself, never panics.
 		return fmt.Errorf("setDontFragment: %T does not implement SyscallConn", conn)
 	}
 	rc, err := sc.SyscallConn()
@@ -56,16 +41,14 @@ func setDontFragment(conn net.Conn) error {
 	if ctlErr := rc.Control(func(fd uintptr) {
 		h := windows.Handle(fd)
 		if udp.IP.To4() != nil {
-			// Modern path first; older Windows Server versions
-			// (2003/2008R2/2012/2016) fall back to the classic DF flag.
+			// Modern path first, then the classic DF flag for older servers.
 			serr = windows.SetsockoptInt(h, windows.IPPROTO_IP, windows.IP_MTU_DISCOVER, windows.IP_PMTUDISC_DO)
 			if serr != nil {
 				serr = windows.SetsockoptInt(h, windows.IPPROTO_IP, ipDontFragment, 1)
 			}
 		} else {
-			// IPv6 rich path on Windows 10 1703+ / Server 2019+; older systems
-			// may still honor IPV6_DONTFRAG (a failure here disables the sweep
-			// with a warning).
+			// Older systems may still honor IPV6_DONTFRAG; a failure disables the
+			// sweep.
 			serr = windows.SetsockoptInt(h, windows.IPPROTO_IPV6, windows.IPV6_MTU_DISCOVER, windows.IP_PMTUDISC_DO)
 			if serr != nil {
 				serr = windows.SetsockoptInt(h, windows.IPPROTO_IPV6, ipv6DontFrag, 1)

@@ -11,16 +11,13 @@ type AdaptiveStats struct {
 	rttvar              float64
 	rto                 float64
 	consecutiveTimeouts int
-	// seed is the configured -timeout; DefaultMaxRTO caps backoff growth, never
-	// the seed itself.
+	// seed is the configured -timeout; DefaultMaxRTO caps backoff, never the seed.
 	seed time.Duration
 	// haveSample distinguishes "no RTT yet" from a legitimate 0s loopback RTT.
 	haveSample bool
 }
 
-// NewAdaptiveStats returns an AdaptiveStats with RTO initialised to
-// baseTimeout. SRTT and RTTVAR start at zero and are populated on the first
-// Update call.
+// NewAdaptiveStats returns an estimator seeded with baseTimeout.
 func NewAdaptiveStats(baseTimeout time.Duration) *AdaptiveStats {
 	return &AdaptiveStats{
 		srtt:   0.0,
@@ -30,12 +27,8 @@ func NewAdaptiveStats(baseTimeout time.Duration) *AdaptiveStats {
 	}
 }
 
-// Update incorporates a new RTT measurement using RFC 6298 smoothing:
-//   - First measurement sets SRTT = R, RTTVAR = R/2.
-//   - Subsequent measurements apply exponential weighted moving average with gain
-//     DefaultAlpha (1/8) for SRTT and DefaultBeta (1/4) for RTTVAR.
-//   - RTO = SRTT + max(G, 4 × RTTVAR), where G is the clock granularity of the RTT
-//     measurement (RFC 6298 section 2.4).
+// Update incorporates a new RTT measurement with RFC 6298 smoothing: SRTT with
+// gain DefaultAlpha, RTTVAR with DefaultBeta, RTO = SRTT + max(G, 4*RTTVAR).
 func (a *AdaptiveStats) Update(rttSeconds float64) {
 	a.consecutiveTimeouts = 0
 	if !a.haveSample {
@@ -49,13 +42,13 @@ func (a *AdaptiveStats) Update(rttSeconds float64) {
 	a.rto = a.srtt + math.Max(DefaultClockGranularity.Seconds(), 4*a.rttvar)
 }
 
-// Backoff doubles the effective RTO on consecutive timeouts (from the 2nd timeout
-// onward), clamped to maxRTO().
+// Backoff doubles the effective RTO from the second consecutive timeout, clamped
+// to maxRTO().
 func (a *AdaptiveStats) Backoff() {
 	a.consecutiveTimeouts++
 	if a.consecutiveTimeouts > 1 {
-		// Double the effective timeout (including the 2*SRTT floor) so a step
-		// increase in link RTT climbs above the real RTT in minimal steps.
+		// Includes the 2*SRTT floor, so a step increase in link RTT is caught in
+		// minimal steps.
 		floor := math.Max(DefaultMinRTO.Seconds(), 2*a.srtt)
 		a.rto = math.Min(math.Max(a.rto, floor)*2, a.maxRTO())
 	}
@@ -72,9 +65,8 @@ func (a *AdaptiveStats) maxRTO() float64 {
 // maxAppliedRTOSec caps the applied RTO at 24h to keep Duration conversion within int64.
 const maxAppliedRTOSec = 24 * 60 * 60
 
-// CurrentRTO returns the effective RTO:
-// max(DefaultMinRTO, 2*SRTT, min(rto, maxRTO)). The 2*SRTT floor is uncapped by
-// DefaultMaxRTO so high-RTT links (SRTT > 1.5s) are not falsely timed out.
+// CurrentRTO returns max(DefaultMinRTO, 2*SRTT, min(rto, maxRTO)). The 2*SRTT
+// floor is uncapped so high-RTT links are not falsely timed out.
 func (a *AdaptiveStats) CurrentRTO() time.Duration {
 	floor := math.Max(DefaultMinRTO.Seconds(), 2*a.srtt)
 	val := math.Max(math.Min(a.rto, a.maxRTO()), floor)
@@ -84,8 +76,7 @@ func (a *AdaptiveStats) CurrentRTO() time.Duration {
 	return time.Duration(val * float64(time.Second))
 }
 
-// SRTT returns the smoothed RTT estimate (RFC 6298) for export as the
-// link_rtt_srtt_seconds gauge. Zero before the first measurement.
+// SRTT returns the smoothed RTT estimate; zero before the first measurement.
 func (a *AdaptiveStats) SRTT() time.Duration {
 	return time.Duration(a.srtt * float64(time.Second))
 }

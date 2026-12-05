@@ -19,10 +19,8 @@ type Target struct {
 	Timeout  time.Duration `json:"timeout,omitempty"`
 }
 
-// EffectiveTiming resolves a target's effective probe interval and timeout: a
-// per-target override wins, and 0 means "use the global -interval/-timeout".
-// Every consumer of the pair goes through here, so the precedence rule exists in
-// exactly one place.
+// EffectiveTiming resolves the interval and timeout: a per-target override wins,
+// 0 means the global value.
 func (t Target) EffectiveTiming(cfg Config) (interval, timeout time.Duration) {
 	interval, timeout = cfg.BaseInterval, cfg.BaseTimeout
 	if t.Interval != 0 {
@@ -34,9 +32,8 @@ func (t Target) EffectiveTiming(cfg Config) (interval, timeout time.Duration) {
 	return interval, timeout
 }
 
-// UnmarshalJSON decodes Interval/Timeout from duration strings (e.g. "500ms")
-// when present; absent or empty means use the global (0). Numbers are rejected
-// to avoid ambiguity (use the string "500ms").
+// UnmarshalJSON decodes Interval/Timeout from duration strings; numbers are
+// rejected.
 func (t *Target) UnmarshalJSON(data []byte) error {
 	type raw struct {
 		Name     string          `json:"name"`
@@ -80,9 +77,6 @@ func parseDurationField(raw json.RawMessage, name, example string) (time.Duratio
 	return d, nil
 }
 
-// targetByName returns the named target from targets, if present. Used by the
-// straggler release path to decide a name's fate against the desired set that is
-// current at exit time, not the one that was current when it timed out.
 func targetByName(targets []Target, name string) (Target, bool) {
 	for _, t := range targets {
 		if t.Name == name {
@@ -92,11 +86,8 @@ func targetByName(targets []Target, name string) (Target, bool) {
 	return Target{}, false
 }
 
-// FilterSelfTargets drops the target whose Name equals source, so one targets
-// file listing every site (including the local one) can be deployed unchanged on
-// every site of a mesh. The match is exact: target names are Prometheus label
-// values and case-sensitive, so a case variant is a different series and must not
-// be dropped. The input slice is not modified.
+// FilterSelfTargets drops the target whose Name equals source, so one targets file
+// serves every mesh site. The match is exact; the input slice is not modified.
 func FilterSelfTargets(targets []Target, source string) []Target {
 	kept := make([]Target, 0, len(targets))
 	for _, t := range targets {
@@ -109,27 +100,19 @@ func FilterSelfTargets(targets []Target, source string) []Target {
 	return kept
 }
 
-// LoadTargets reads and validates a JSON file containing an array of Target
-// objects. Each target address is verified via ValidateTarget. The file must be
-// ≤ MaxTargetsFileSize (1 MB) and contain ≤ MaxTargetsCount (1000) entries.
-// Target names must be unique: they are Prometheus label values, and duplicates
-// would produce ambiguous metric series.
+// LoadTargets reads and validates a JSON array of Target objects, bounded by size
+// and count, with unique names and validated addresses.
 //
-// The same trust checks logging.OpenFile applies to the log sink apply here: the
-// targets file steers where probes go (a redirected address turns the monitor
-// into an oracle for another host) and can blank the set outright (the empty
-// array stops all probing), so a symlinked or group/world-writable file would let
-// any local user make that decision.
+// The file is trusted config: a symlink or group/world-writable file would let any
+// local user repoint the probes or blank the set.
 func LoadTargets(path string) ([]Target, error) {
 	data, info, err := filetrust.ReadFileWith(path, MaxTargetsFileSize, filetrust.TrustOptions{DenyForeignWrite: true})
 	if err != nil {
 		return nil, fmt.Errorf("read targets file: %w", err)
 	}
 	if runtime.GOOS != "windows" && info.Mode().Perm()&0o022 != 0 {
-		// 0644 stays accepted (readable is not the risk — writing is); group- or
-		// world-WRITABLE is not. os.Stat always reports 0666 on Windows, so the
-		// perm-bit check is meaningless there (the log sink makes the same
-		// exemption and relies on the file's DACL instead).
+		// 0644 is fine, group/world-WRITABLE is not. Windows always reports 0666, so
+		// ReadFileWith's DACL check is the real gate there.
 		return nil, fmt.Errorf("targets file %q is group/world-writable (mode %04o): another local user could redirect or blank the probe set; fix with: chmod o-w,g-w %s (0600 is recommended)",
 			path, info.Mode().Perm(), path)
 	}
@@ -137,9 +120,7 @@ func LoadTargets(path string) ([]Target, error) {
 	if err := json.Unmarshal(data, &targets); err != nil {
 		return nil, fmt.Errorf("parse targets json: %w", err)
 	}
-	// A document that is not an array must not silently mean "probe nothing":
-	// `null` used to unmarshal into a nil slice with no error, blanking the probe
-	// set and purging every series exactly like [].
+	// `null` must not silently mean "probe nothing".
 	if targets == nil {
 		return nil, fmt.Errorf("parse targets json: expected an array of targets, got null")
 	}
@@ -169,11 +150,7 @@ func (s *supervisor) logConfigWarnings() {
 		slog.Warn("Reconnect interval < probe interval; reconnect will be delayed until next probe",
 			"reconnect_interval", effectiveReconnect, "interval", cfg.BaseInterval)
 	}
-	// Sub-second cadences are warned about, never rejected: -mtu-sweep below 1s
-	// means continuous DF sweeping, and -targets-reload-interval below 1s
-	// re-parses the whole JSON file and logs an unconditional Info line on every
-	// tick. Warn-only on purpose — tests and embedders set these through Config
-	// directly, and neither is a correctness hazard.
+	// Sub-second cadences warn, never reject: neither is a correctness hazard.
 	if cfg.MTUSweep > 0 && cfg.MTUSweep < time.Second {
 		slog.Warn("MTU sweep interval below 1s; DF sweeping will run continuously",
 			"mtu_sweep", cfg.MTUSweep, "fix", "raise -mtu-sweep (e.g. 5m) unless you are testing")
@@ -192,10 +169,8 @@ func (s *supervisor) logConfigWarnings() {
 		}
 	}
 
-	// Warn when this client's probe rate would exceed the echo server's per-IP or
-	// global cap: the server silently drops over-cap probes, which the client
-	// would read as artificial packet loss. Uses each target's EFFECTIVE interval
-	// so a target with a short interval is not undercounted.
+	// Warn when the probe rate would exceed the server's caps: dropped probes read
+	// as artificial loss. Uses the EFFECTIVE interval.
 	var pps float64
 	for _, tg := range cfg.Targets {
 		interval, _ := tg.EffectiveTiming(cfg)

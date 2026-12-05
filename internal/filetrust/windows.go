@@ -45,15 +45,15 @@ func checkTrustedDACL(f *os.File, opts TrustOptions) error {
 		return fmt.Errorf("read token user: %w", err)
 	}
 	trusted := map[string]bool{
-		SystemSID:                true,
-		AdministratorsSID:        true,
-		user.User.Sid.String():   true,
+		SystemSID:              true,
+		AdministratorsSID:      true,
+		user.User.Sid.String(): true,
 	}
 	return trustedDACLViolation(dacl == nil, aces, trusted, opts)
 }
 
-// CheckOwner refuses a file owned by anything other than SYSTEM, Administrators,
-// or this process account, because an owner can rewrite the DACL.
+// CheckOwner refuses a file owned by anything but SYSTEM, Administrators or this
+// account: an owner can rewrite the DACL.
 func CheckOwner(f *os.File) error {
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {

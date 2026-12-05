@@ -4,12 +4,8 @@ package service
 
 import "fmt"
 
-// Portable fallback for OSes with no service manager integration here
-// (the same role manager_linux.go / manager_darwin.go play, minus their
-// systemctl/launchctl conveniences). -svc=run stays a plain foreground
-// run so a relocated binary still starts; every action that would need a
-// real service manager refuses explicitly rather than reporting success
-// for something that never happened.
+// Portable fallback for OSes without service-manager integration: -svc=run stays a
+// plain foreground run, everything else refuses explicitly.
 
 func platformRunService(prg *Program) error {
 	return prg.RunForeground()

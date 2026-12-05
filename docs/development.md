@@ -84,10 +84,10 @@ internal/logging/
 internal/service/
   service.go                — service install/run dispatch, install-time validation
   manager_windows.go        — Windows SCM lifecycle, install args, service runner
-  manager_linux.go / manager_darwin.go — systemd / launchd lifecycle
-  scavenger.go              — heap scavenger and its validation
+  manager_linux.go / manager_darwin.go / manager_other.go — systemd / launchd / portable fallback
+  scavenger.go              — heap scavenger
 internal/prober/
-  prober.go                 — Config, protocol constants, HMAC helpers, pending-window cap
+  prober.go                 — Config, protocol constants, pending-window validation
   adaptive.go               — RFC 6298 RTO estimation (AdaptiveStats)
   supervisor.go             — RunClient supervisor, hot reload, stragglers
   client.go                 — per-target UDP probe loop (echo loop, state, flush paths)
@@ -97,7 +97,7 @@ internal/prober/
   wire.go                   — frame encode/parse and HMAC-SHA256 helpers
   server.go                 — UDP echo responder: handlePacket order, client series
   server_guard.go           — allowlist, per-IP/global rate limiter, echo dup guard
-  metrics.go                — Prometheus metric vars, InitMetrics, MetricsAuth
+  metrics.go                — Prometheus metric vars, InitMetrics, SeedMetrics
   status.go                 — /status registry (target snapshots + process memory)
   validate.go               — Target address validation (ValidateTarget)
   mtu.go                    — DF path-MTU sweep (shared search + state)

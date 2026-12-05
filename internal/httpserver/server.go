@@ -17,37 +17,22 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
-// maxConcurrentScrapes bounds simultaneous /metrics gathers. A large fleet's
-// response is ~10-15MB of text and every concurrent scrape builds its own copy,
-// so unbounded overlap multiplies both the live heap and the wall time of each
-// response (risking a truncated scrape, i.e. the monitor reporting ITSELF
-// down). Excess scrapes get a 503 instead; Prometheus retries.
+// maxConcurrentScrapes bounds simultaneous /metrics gathers; excess gets a 503.
 const maxConcurrentScrapes = 2
 
-// maxHeaderBytes bounds the request header block the management listener will
-// read before authentication. The only pre-auth header that matters is
-// Authorization; the net/http default of 1 MiB let an unauthenticated client
-// make the process parse ~900 KiB before the 401. Scrapers and orchestrators
-// send well under a kilobyte.
+// maxHeaderBytes bounds the pre-auth header block: only Authorization matters
+// before the 401.
 const maxHeaderBytes = 16 << 10
 
-// maxConcurrentConnections bounds accepted-but-unserved connections. The
-// listener has no auth in front of the TCP accept (and /healthz is open), so
-// an attacker on an exposed bind could otherwise hold an unbounded number of
-// goroutines, TLS handshakes and buffers on a process whose job is measuring
-// RTT. Accept blocks once the limit is reached; the kernel backlog absorbs the
-// rest. 256 is far above any scrape/orchestrator concurrency.
+// maxConcurrentConnections bounds accepted-but-unserved connections: nothing
+// authenticates before the accept. Accept blocks past the limit.
 var maxConcurrentConnections = 256
 
-// handshakeLogInterval throttles the http.Server ErrorLog. net/http reports
-// every failed TLS handshake through it, so an unauthenticated client could
-// emit one log line per connection and rotate the auth-failure evidence out of
-// the retained window.
+// handshakeLogInterval throttles the http.Server ErrorLog: net/http reports every
+// failed TLS handshake, so a client could rotate evidence out of the log.
 var handshakeLogInterval = time.Minute
 
-// rateLimitedLogWriter forwards one message per interval and reports how many
-// similar messages it suppressed, so a flood cannot erase the log window while
-// the first occurrence stays visible.
+// rateLimitedLogWriter forwards one message per interval, reporting suppressions.
 type rateLimitedLogWriter struct {
 	mu         sync.Mutex
 	last       time.Time
@@ -76,8 +61,7 @@ func (w *rateLimitedLogWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// limitListener caps concurrently accepted connections. Release is tied to
-// Close of the returned connection.
+// limitListener caps concurrent connections; release is tied to Close.
 type limitListener struct {
 	net.Listener
 	sem       chan struct{}
@@ -124,11 +108,8 @@ func (c *limitConn) Close() error {
 	return err
 }
 
-// ShutdownJoinGrace bounds the wait for the metrics serve goroutine to exit
-// after Shutdown: an in-flight scrape holds Serve open up to the 30s
-// WriteTimeout, which exceeds the service Stop deadline (20s). The drain is
-// best-effort, so the join is cut short rather than making Stop report a
-// timeout while the process drains a clean shutdown.
+// ShutdownJoinGrace bounds the join of the serve goroutine: an in-flight scrape
+// holds Serve up to the 30s WriteTimeout, past the Stop deadline.
 const ShutdownJoinGrace = 2 * time.Second
 
 // metricsHandler builds the /metrics handler for the default gatherer.
@@ -136,36 +117,23 @@ func metricsHandler(gzip bool) http.Handler {
 	return metricsHandlerFor(prometheus.DefaultGatherer, gzip)
 }
 
-// metricsHandlerFor builds the /metrics handler for an arbitrary gatherer.
-// gzip=false disables response compression on purpose: promhttp pools a
-// gzip.Writer per P and each writer holds a flate compressor of roughly 0.7MB
-// (hashHead 1<<17 + hashPrev 1<<15 plus a 32KB window), so compression costs up
-// to ~0.7MB x GOMAXPROCS of live heap that only a GC reclaims - measured as the
-// dominant scrape-driven heap growth. For a small fleet the whole response is
-// smaller than one compressor, so plain is the lighter default; large fleets
-// should enable it. The gatherer is a parameter so the concurrency cap it
-// applies (MaxRequestsInFlight) can be exercised deterministically in tests.
+// metricsHandlerFor builds the /metrics handler. gzip stays off by default:
+// promhttp pools one ~0.7MB flate compressor per P. The gatherer is a parameter
+// so tests can exercise the concurrency cap.
 func metricsHandlerFor(g prometheus.Gatherer, gzip bool) http.Handler {
 	h := promhttp.HandlerFor(g, promhttp.HandlerOpts{
 		DisableCompression:  !gzip,
 		MaxRequestsInFlight: maxConcurrentScrapes,
 	})
-	// Restore the scrape instrumentation that promhttp.Handler() used to
-	// register and HandlerFor() does not: without
-	// promhttp_metric_handler_requests_total{code="503"} and
-	// _requests_in_flight, a scrape rejected by the concurrency cap above is
-	// invisible. Safe to call on every handler build (tests, repeated
-	// registrations): it reuses the already-registered collector instead of
-	// panicking.
+	// Restore the scrape instrumentation HandlerFor omits, or a scrape rejected by
+	// the cap is invisible. Safe to call repeatedly.
 	return promhttp.InstrumentMetricHandler(prometheus.DefaultRegisterer, h)
 }
 
-// readinessHandler answers /readyz: 200 when probing is possible, 503 when a
-// client-side agent has never held a working socket for any target.
+// readinessHandler answers /readyz: 200 when probing is possible, else 503.
 func readinessHandler(mode string, statusReg *prober.StatusRegistry) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Server-only mode has no targets at all, and a server that cannot bind
-		// dies instead of limping, so it is ready by definition.
+		// Server-only mode has no targets and dies rather than limping: ready.
 		if mode != "server" && !statusReg.AnyReady() {
 			writePlainText(w, http.StatusServiceUnavailable, "not ready: no target has ever had a working socket\n")
 			return
@@ -174,22 +142,14 @@ func readinessHandler(mode string, statusReg *prober.StatusRegistry) http.Handle
 	})
 }
 
-// writePlainText serves a fixed plain-text body with the given status.
 func writePlainText(w http.ResponseWriter, code int, body string) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(code)
 	_, _ = w.Write([]byte(body))
 }
 
-// limitConcurrent wraps handler in a counting semaphore of limit slots:
-// the first limit concurrent requests are served normally, any further
-// request gets a plain-text 503 (the same status and message shape the
-// /metrics cap produces) and never reaches the handler. Slot release is
-// tied to the ServeHTTP call itself (not to the handler's return), so a
-// panic among the admitted requests unwinds through the deferred release
-// and cannot leak a slot forever. The semaphore is a channel, exactly
-// the promhttp MaxRequestsInFlight pattern, which /status cannot reuse
-// because it is bound to a Gatherer rather than a plain handler.
+// limitConcurrent serves the first limit concurrent requests and answers further
+// ones with a 503; release is deferred, so a panic cannot leak a slot.
 func limitConcurrent(limit int, handler http.Handler) http.Handler {
 	sem := make(chan struct{}, limit)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -198,19 +158,14 @@ func limitConcurrent(limit int, handler http.Handler) http.Handler {
 			defer func() { <-sem }()
 			handler.ServeHTTP(w, r)
 		default:
-			// Same wording shape as promhttp's MaxRequestsInFlight body; the
-			// limit is interpolated, not hardcoded, so the body cannot drift
-			// from the cap a maintainer changes.
+			// Interpolated so the body cannot drift from the cap.
 			http.Error(w, fmt.Sprintf("Limit of concurrent requests reached (%d), try again later.", limit), http.StatusServiceUnavailable)
 		}
 	})
 }
 
-// warnUnauthenticatedMetricsBind warns when the metrics listener came up on an
-// address reachable from off-host with no Basic auth. The flag help says the
-// default binds localhost only, but nothing at runtime says the operator just
-// widened it without credentials — and the payload is the probe topology, peer
-// IPs and per-link RTT/loss, i.e. the network map itself.
+// warnUnauthenticatedMetricsBind warns when the listener is reachable off-host
+// with no Basic auth: the payload is the probe topology and per-link RTT/loss.
 func warnUnauthenticatedMetricsBind(addr net.Addr, user string) {
 	tcpAddr, ok := addr.(*net.TCPAddr)
 	if !ok || user != "" || tcpAddr.IP.IsLoopback() {
@@ -221,56 +176,41 @@ func warnUnauthenticatedMetricsBind(addr net.Addr, user string) {
 		"fix", "bind 127.0.0.1, or set -metrics-user/-metrics-pass with -metrics-tls-cert/-metrics-tls-key (or -metrics-allow-insecure to accept plaintext auth)")
 }
 
-// Config holds everything Start needs to bind the metrics listener. A struct
-// rather than eight positional parameters: the arguments are strings that are
-// easy to transpose (the listen address, the auth pair and the TLS pair), and
-// a mis-ordered call would bind a port with credentials nobody configured.
-// Values are captured here, not read from flags, because the serve goroutine
-// may outlive flag mutation by tests or shutdown code.
+// Config holds everything Start needs; values are captured, not read from flags.
 type Config struct {
-	// Addr is the metrics listen address ("127.0.0.1:2112" by default).
 	Addr string
-	// User/Pass are the /metrics and /status Basic-auth credentials. An
-	// empty User disables auth.
+	// User/Pass are the Basic-auth credentials; empty User disables auth.
 	User string
 	Pass string
 	// Cert/Key are the TLS pair served on the metrics listener. An empty
 	// Cert serves plaintext.
 	Cert string
 	Key  string
-	// Status is the live per-target registry behind /status and /readyz.
+	// Status backs /status and /readyz.
 	Status *prober.StatusRegistry
-	// Gzip enables /metrics response compression (off by default: see
-	// metricsHandlerFor).
+	// Gzip enables /metrics compression (see metricsHandlerFor).
 	Gzip bool
-	// Mode is the run mode ("server", "client", "both"): server-only mode
-	// has no targets, so /readyz is 200 by definition.
+	// Mode is the run mode: server-only mode is ready by definition.
 	Mode string
 }
 
-// Start binds cfg.Addr, wires the metrics/status/probe handlers
-// and starts serving in a goroutine. It returns the server plus a channel
-// closed when serving stops; the listener is bound here rather than
-// lazily so a bind failure reaches the caller as an error and aborts
-// startup.
+// Start binds cfg.Addr, wires the handlers and serves in a goroutine, returning
+// the server plus a channel closed when serving stops. The listener is bound here
+// so a bind failure aborts startup.
 func Start(cfg Config) (*http.Server, <-chan struct{}, error) {
-	// /status and /readyz dereference the registry; a nil one would only
-	// surface as a panic in the handler goroutine on the first request, so
-	// refuse it at the startup boundary instead.
+	// A nil registry would panic on the first request; refuse it at startup.
 	if cfg.Status == nil {
 		return nil, nil, errors.New("metrics server: nil status registry")
 	}
-	// Resolve the TLS pair BEFORE binding: a cert that cannot be loaded must
-	// abort startup without leaving a bound port behind it.
+	// Resolve TLS BEFORE binding so an unloadable cert leaves no port behind.
 	var tlsCfg *tls.Config
 	if cfg.Cert != "" {
 		reloader, err := newMetricsCertReloader(cfg.Cert, cfg.Key)
 		if err != nil {
 			return nil, nil, fmt.Errorf("metrics TLS: %w", err)
 		}
-		// GetCertificate (not the Certificates slice) so every handshake can pick
-		// up a renewed pair. Constructing the reloader here is also the startup
-		// validation: a pair that will not load aborts the bind attempt.
+		// GetCertificate, not the Certificates slice, so a renewed pair is picked up
+		// per handshake. Constructing the reloader validates it at startup.
 		tlsCfg = &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: reloader.GetCertificate}
 	}
 	metricsLn, err := net.Listen("tcp", cfg.Addr)
@@ -283,55 +223,37 @@ func Start(cfg Config) (*http.Server, <-chan struct{}, error) {
 	healthzHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writePlainText(w, http.StatusOK, "ok\n")
 	})
-	// /healthz and /readyz are deliberately unauthenticated: they are
-	// liveness/readiness probes that an orchestrator must reach without
-	// credentials, and they expose no data. Do not gate them. /readyz is NOT
-	// an alias of /healthz (it was): liveness means the process is running,
-	// readiness means it is actually probing.
+	// /healthz and /readyz are deliberately unauthenticated (probes must reach them
+	// without credentials, and they expose no data). Liveness is running;
+	// readiness means actually probing.
 	mx.Handle("/healthz", healthzHandler)
 	mx.Handle("/readyz", readinessHandler(cfg.Mode, cfg.Status))
-	// /status exposes live per-target probe state (link_up, inflight,
-	// misses, RTO, socket age). Gated like /metrics: open only when no
-	// metrics auth is configured. Capped like /metrics too: the snapshot
-	// copies and sorts the whole registry and the process snapshot does a
-	// potentially STW ReadMemStats, so a local burst loop must not pile
-	// those on top of each other. /healthz and /readyz stay uncapped —
-	// they are cheap booleans an orchestrator must always reach.
+	// /status is gated and capped like /metrics: the snapshot copies and sorts the
+	// registry, and the process snapshot does a STW ReadMemStats.
 	mx.Handle("/status", MetricsAuth(cfg.User, cfg.Pass, limitConcurrent(maxConcurrentScrapes, cfg.Status.Handler())))
 	metricsSrv := &http.Server{
 		Handler: mx,
-		// net/http reports its OWN failures (TLS handshake errors, accept
-		// errors, recovered handler panics) through the std log package to
-		// os.Stderr — and under the Windows service stderr is discarded, so a
-		// failing handshake or a panicking handler would leave no trace at all.
-		// Route them through slog so they land in -log-file / the event log
-		// with everything else.
+		// net/http reports handshakes, accept errors and recovered panics to stderr,
+		// discarded under the SCM. Route them to slog.
 		ErrorLog: log.New(&rateLimitedLogWriter{forward: func(msg string) {
-			// The message itself, so the std-log line keeps its shape and
-			// waitForLog/log-scraping rules still see "TLS handshake error".
+			// Keep the message shape: log-scraping rules look for it.
 			slog.Warn(msg)
 		}}, "", 0),
-		// Addr is informational (Serve uses the already-bound listener) but
-		// lets tests and logs address the live server without guessing.
+		// Addr is informational: Serve uses the already-bound listener.
 		Addr:        metricsLn.Addr().String(),
 		ReadTimeout: 10 * time.Second,
-		// 30s, not 10s: a large fleet on a slow link can need longer than 10s
-		// to write a multi-megabyte scrape body, and a truncated response
-		// reads as the monitor itself being down. Reads stay at 10s so a slow
-		// client still cannot hold a connection.
+		// 30s: a large fleet on a slow link needs longer than 10s for a
+		// multi-megabyte body, and a truncated response reads as the monitor down.
 		WriteTimeout: 30 * time.Second,
 		IdleTimeout:  60 * time.Second,
-		// Bounded header read: ReadTimeout alone starts only after the
-		// headers land, so a slowloris client could otherwise hold a
-		// connection open indefinitely.
+		// Bounded header read: ReadTimeout starts only after the headers land.
 		ReadHeaderTimeout: 10 * time.Second,
-		// The only pre-auth header that matters is Authorization.
-		MaxHeaderBytes: maxHeaderBytes,
+		MaxHeaderBytes:    maxHeaderBytes,
 	}
 	if tlsCfg != nil {
 		metricsSrv.TLSConfig = tlsCfg
 	}
-	// Bound concurrently accepted connections before any request work.
+	// Bound accepted connections before any request work.
 	metricsLn = limitListenerFor(metricsLn, maxConcurrentConnections)
 	metricsDone := make(chan struct{})
 	go func() {
@@ -341,8 +263,8 @@ func Start(cfg Config) (*http.Server, <-chan struct{}, error) {
 		if tlsCfg == nil {
 			serveErr = metricsSrv.Serve(metricsLn)
 		} else {
-			// Empty cert/key paths keep TLSConfig.Certificates nil so GetCertificate
-			// is consulted on every handshake (including IP-literal scrapes without SNI).
+			// Empty cert/key paths keep Certificates nil so GetCertificate is
+			// consulted on every handshake, including IP-literal scrapes without SNI.
 			serveErr = metricsSrv.ServeTLS(metricsLn, "", "")
 		}
 		if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {

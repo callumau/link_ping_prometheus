@@ -8,30 +8,22 @@ import (
 	"hash"
 )
 
-// Wire protocol constants.
 const (
 	MagicBytes          = "LNKPING\x00"
 	PayloadSize         = 24
 	PayloadSizeWithHMAC = 32
-	// MaxPayloadBytes caps the optional client payload beyond the header. Frames
-	// stay well under MaxDatagramSize (1500) so a probe is never IP-fragmented:
-	// header (24, or 32 with -echo-secret) + payload, i.e. at most 1424 bytes
-	// normally and 1432 with HMAC.
-	MaxPayloadBytes = 1400
+	MaxPayloadBytes     = 1400
 )
 
 // HmacCoverage selects which frame bytes the client's HMAC tag covers.
 type HmacCoverage int
 
 const (
-	// HMACHeaderCoverage tags only the 24-byte header (magic+seq+ts): the v0.7
-	// behavior, the Go zero value, and the -hmac-coverage=header escape hatch
-	// for v0.7 peers; the wire bytes are unchanged.
+	// HMACHeaderCoverage tags the 24-byte header only: v0.7-identical bytes, the
+	// zero value, the escape hatch.
 	HMACHeaderCoverage HmacCoverage = iota
-	// HMACFullFrameCoverage tags the header AND the pattern payload while
-	// skipping the 8-byte tag slot itself, closing the substitution gap where a
-	// payload tampered in flight — or a different payload riding a captured
-	// header tag — still authenticated.
+	// HMACFullFrameCoverage tags header plus payload, so a tampered payload cannot
+	// ride a captured tag.
 	HMACFullFrameCoverage
 )
 
@@ -47,9 +39,7 @@ func ParseHMACCoverage(s string) (HmacCoverage, error) {
 	}
 }
 
-// probeHeaderSize is the frame header length: 32 bytes with an HMAC tag, 24
-// otherwise. buildProbeFrame derives the same value from its MACer, which is
-// created under the identical condition.
+// probeHeaderSize is 32 with an HMAC tag, 24 otherwise.
 func probeHeaderSize(echoSecret string) int {
 	if echoSecret != "" {
 		return PayloadSizeWithHMAC
@@ -57,18 +47,10 @@ func probeHeaderSize(echoSecret string) int {
 	return PayloadSize
 }
 
-// fillPayload writes a deterministic pattern into the probe payload, derived
-// from the frame's own seq/ts. The client regenerates the pattern from the
-// echoed header and compares byte-for-byte, so in-flight corruption surfaces
-// as a corrupted frame — counted separately from loss — instead of as a
-// valid-but-wrong RTT sample.
+// fillPayload writes a deterministic pattern from the frame's seq/ts, so in-flight
+// corruption is detectable separately from loss.
 func fillPayload(dst []byte, seq, ts uint64) {
-	// xorshift64* keyed by seq/ts: cheap, deterministic, well spread. One state
-	// advance per 8 output bytes and a single LittleEndian store per block —
-	// this is a per-probe hot path over up to MaxPayloadBytes, written so the
-	// compiler sees 8x fewer shift/xor rounds plus one 64-bit store. A trailing
-	// block shorter than 8 bytes takes its low bytes from the final x
-	// (little-endian, so the pattern is a prefix-consistent stream).
+	// xorshift64* keyed by seq/ts: one advance and one 64-bit store per block.
 	x := seq*0x9E3779B97F4A7C15 ^ ts
 	for i := 0; i < len(dst); i += 8 {
 		x ^= x << 13
@@ -84,22 +66,14 @@ func fillPayload(dst []byte, seq, ts uint64) {
 	}
 }
 
-// tagsPayload reports whether the tag must cover the payload: full-frame
-// coverage with at least one payload byte. With no payload the two coverages
-// produce byte-identical tags. One spelling of the condition for the send and
-// read paths.
+// tagsPayload reports whether the tag covers the payload: full-frame coverage with
+// at least one payload byte.
 func tagsPayload(coverage HmacCoverage, payload int) bool {
 	return coverage == HMACFullFrameCoverage && payload > 0
 }
 
-// buildProbeFrame writes one probe frame into buf: magic, sequence number,
-// wire timestamp, the optional deterministic payload, and — when mac is
-// non-nil — the 8-byte tag under coverage. The header size is derived from mac
-// so a caller cannot pair a 24-byte header with a tag slot; payload is the
-// number of pattern bytes after the header. buf must have room for the header
-// plus payload. This is the single spelling of the wire layout, shared by the
-// main prober and the MTU sweep: two spellings could tag differently on a
-// full-frame deployment and silently stop authenticating.
+// buildProbeFrame writes one probe frame: magic, seq, timestamp, optional payload
+// and the tag when mac is non-nil. The single spelling of the wire layout.
 func buildProbeFrame(buf []byte, seq, ts uint64, payload int, mac *probeMACer, coverage HmacCoverage) {
 	headerSize := PayloadSize
 	if mac != nil {
@@ -123,23 +97,19 @@ func buildProbeFrame(buf []byte, seq, ts uint64, payload int, mac *probeMACer, c
 	copy(buf[24:32], tag[:])
 }
 
-// probeMACer wraps ONE reusable crypto/hmac state. Every hot HMAC site
-// (client loop, reader, MTU sweep, server read loop) is single-goroutine, so a
-// Reset()-per-frame marshaler avoids the per-frame hmac struct + sha256 digest
-// + Sum(nil) slice and the two identical pad block-compressions crypto/hmac
-// re-runs per frame. scratch holds Sum's output so digesting allocates nothing.
+// probeMACer wraps one reusable crypto/hmac state: single-goroutine sites, so
+// Reset-per-frame avoids allocation; scratch holds Sum's output.
 type probeMACer struct {
 	h       hash.Hash
 	scratch [32]byte
 }
 
-// newProbeMACer builds a reusable HMAC-SHA256 state for secret.
+// newProbeMACer builds a reusable HMAC-SHA256 state.
 func newProbeMACer(secret string) *probeMACer {
 	return &probeMACer{h: hmac.New(sha256.New, []byte(secret))}
 }
 
-// digestHeader truncates the header HMAC (magic+seq+ts) to 8 bytes — the v0.7
-// wire tag.
+// digestHeader truncates the header HMAC (magic+seq+ts) to the v0.7 8-byte tag.
 func (m *probeMACer) digestHeader(seq, ts uint64) [8]byte {
 	m.h.Reset()
 	m.h.Write([]byte(MagicBytes))
@@ -152,11 +122,8 @@ func (m *probeMACer) digestHeader(seq, ts uint64) [8]byte {
 	return out
 }
 
-// digestFrame truncates the full-frame HMAC (header + payload, tag slot
-// skipped) to 8 bytes. For a zero-payload frame (len == PayloadSizeWithHMAC) it
-// is byte-identical to digestHeader — the forwards-compatibility keystone. The
-// frame must be at least PayloadSize bytes; every caller is size-gated to at
-// least PayloadSizeWithHMAC.
+// digestFrame truncates the full-frame HMAC (tag slot skipped); for a zero-payload
+// frame it is byte-identical to digestHeader.
 func (m *probeMACer) digestFrame(frame []byte) [8]byte {
 	m.h.Reset()
 	m.h.Write(frame[0:PayloadSize])
@@ -168,21 +135,16 @@ func (m *probeMACer) digestFrame(frame []byte) [8]byte {
 	return out
 }
 
-// verifyHeader reports whether tag matches the expected header tag.
-// Constant-time via hmac.Equal.
 func (m *probeMACer) verifyHeader(seq, ts uint64, tag []byte) bool {
 	want := m.digestHeader(seq, ts)
 	return hmac.Equal(want[:], tag)
 }
 
-// verifyFullFrame reports whether frame[24:32] matches the expected full-frame
-// tag. Constant-time via hmac.Equal.
 func (m *probeMACer) verifyFullFrame(frame []byte) bool {
 	want := m.digestFrame(frame)
 	return hmac.Equal(want[:], frame[24:32])
 }
 
-// verify validates the frame's 8-byte HMAC tag under coverage.
 func (m *probeMACer) verify(frame []byte, seq, ts uint64, coverage HmacCoverage) bool {
 	if tagsPayload(coverage, len(frame)-PayloadSizeWithHMAC) {
 		return m.verifyFullFrame(frame)
@@ -190,9 +152,7 @@ func (m *probeMACer) verify(frame []byte, seq, ts uint64, coverage HmacCoverage)
 	return m.verifyHeader(seq, ts, frame[24:32])
 }
 
-// macAny reports whether the tag matches the primary secret or, during a
-// zero-downtime rotation, the previous secret. nil entries are skipped. Constant
-// time per attempt.
+// macAny matches the primary secret or, during a rotation, the previous one.
 func macAny(cur, old *probeMACer, seq, ts uint64, tag []byte) bool {
 	if cur != nil && cur.verifyHeader(seq, ts, tag) {
 		return true

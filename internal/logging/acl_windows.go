@@ -15,31 +15,22 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// logDACLRecheckInterval is how often the live log file's DACL is
-// re-compared against the restricted set. Idempotent, so a compliant
-// file costs one GetSecurityInfo read per tick. A var so tests can run
-// the ticker at a short interval.
+// logDACLRecheckInterval is how often the live log DACL is re-compared. A var so
+// tests can shorten it.
 var logDACLRecheckInterval = 5 * time.Minute
 
 // logACE summarizes one allow ACE of the log DACL for comparison.
 type logACE struct {
-	// sid is the trustee in RAW SID-string form (SID.String()): the
-	// ConvertSecurityDescriptorToStringSecurityDescriptor renderer
-	// name-resolves well-known accounts into SDDL aliases (observed on
-	// the native Windows CI runner: the machine's RID-500 local
-	// Administrator account renders as "LA"), so the rendered string is
-	// environment-dependent and must never be used for equality — the
-	// raw conversion is not.
+	// sid is the RAW SID string: the SDDL renderer name-resolves well-known
+	// accounts (a RID-500 Administrator renders as "LA"), so its output is
+	// environment-dependent and must never be compared for equality.
 	sid string
-	// mask and flags are the ACE's access mask and inheritance flags as
-	// stored (the renderer also collapses/canonicalizes those).
+	// mask and flags are stored as-is.
 	mask  windows.ACCESS_MASK
 	flags byte
 }
 
-// logDACLTable extracts the DACL's protected bit and every allow ACE.
-// Deny entries or exotic ACE types are a mismatch by construction: the
-// caller compares the table against the restricted template's table.
+// logDACLTable extracts the protected bit and every allow ACE.
 func logDACLTable(sd *windows.SECURITY_DESCRIPTOR) (protected bool, aces []logACE, err error) {
 	control, _, err := sd.Control()
 	if err != nil {
@@ -53,9 +44,8 @@ func logDACLTable(sd *windows.SECURITY_DESCRIPTOR) (protected bool, aces []logAC
 	if dacl == nil {
 		return false, nil, fmt.Errorf("log DACL: no DACL present")
 	}
-	// windows.GetAce walks the ACE list for us: indexing past AceCount (or a
-	// malformed ACL) fails instead of wandering off the descriptor. The raw
-	// unsafe.Add walk had no such bound and assumed every AceSize was sane.
+	// windows.GetAce bounds-checks the walk; a malformed ACL fails instead of
+	// reading past the descriptor.
 	for i := uint32(0); i < uint32(dacl.AceCount); i++ {
 		var ace *windows.ACCESS_ALLOWED_ACE
 		if err := windows.GetAce(dacl, i, &ace); err != nil {
@@ -64,17 +54,15 @@ func logDACLTable(sd *windows.SECURITY_DESCRIPTOR) (protected bool, aces []logAC
 		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE {
 			return false, nil, fmt.Errorf("log DACL: unexpected ACE type %d", ace.Header.AceType)
 		}
-		// SidStart marks where the trustee SID begins in the ACE.
+		// SidStart marks where the trustee SID begins.
 		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
 		aces = append(aces, logACE{sid: sid.String(), mask: ace.Mask, flags: ace.Header.AceFlags})
 	}
 	return protected, aces, nil
 }
 
-// sameLogDACL reports whether the two DACL ACE tables are semantically
-// equal: the same multiset of allow ACEs by trustee (raw SID string) and
-// access mask. Inheritance flags are excluded because Windows strips OI|CI
-// from file ACEs on read-back.
+// sameLogDACL reports whether the ACE tables hold the same multiset of trustee
+// and mask. Inheritance flags are excluded: Windows strips OI|CI on read-back.
 func sameLogDACL(want, cur []logACE) bool {
 	if len(want) != len(cur) {
 		return false
@@ -93,7 +81,7 @@ func sameLogDACL(want, cur []logACE) bool {
 	return true
 }
 
-// logACEKey is the ACE identity the restricted set is defined by.
+// logACEKey is the ACE identity the restricted set compares on.
 type logACEKey struct {
 	sid  string
 	mask windows.ACCESS_MASK
@@ -137,8 +125,8 @@ func reapplyLogDACL(path string) error {
 	return nil
 }
 
-// StartDACLRecheck re-applies the restricted DACL on a fixed ticker.
-// The goroutine exits with ctx so it stops on shutdown in every mode.
+// StartDACLRecheck re-applies the restricted DACL on a fixed ticker until ctx is
+// cancelled.
 func StartDACLRecheck(ctx context.Context, path string) {
 	if path == "" {
 		return
@@ -161,8 +149,8 @@ func StartDACLRecheck(ctx context.Context, path string) {
 
 const logACLStaticACEs = "(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
 
-// logACLSDDL builds the restricted DACL (SYSTEM + Administrators + current process SID).
-// Deduplicating the token user against SY/BA ensures sameLogDACL converges.
+// logACLSDDL builds the restricted DACL (SYSTEM + Administrators + the process
+// SID); deduplication keeps sameLogDACL converging.
 func logACLSDDL(userSID string) string {
 	sddl := "D:P" + logACLStaticACEs
 	if userSID != filetrust.SystemSID && userSID != filetrust.AdministratorsSID {
@@ -171,12 +159,9 @@ func logACLSDDL(userSID string) string {
 	return sddl
 }
 
-// cachedLogDACL holds the process-constant restricted DACL template. The
-// trustee set derives from the process token, which cannot change in-process,
-// so one build lasts the life of the process and the periodic recheck costs no
-// SDDL parsing at all. sd is retained alongside dacl on purpose: the ACL points
-// INTO the descriptor's backing memory, so dropping the descriptor would let
-// the GC finalize memory the cached ACL still points at.
+// cachedLogDACL holds the process-constant DACL template. sd is retained on
+// purpose: the ACL points INTO the descriptor's memory, which the GC must not
+// finalize.
 type cachedLogDACL struct {
 	mu        sync.Mutex
 	ready     bool
@@ -188,9 +173,7 @@ type cachedLogDACL struct {
 
 var logDACLTemplate cachedLogDACL
 
-// logDACLTemplateFor returns the cached restricted DACL template, building it
-// on first use. A failed build is deliberately NOT cached: a transient token or
-// allocation failure must not poison the DACL for the process lifetime.
+// logDACLTemplateFor returns the cached template; a failure is NOT cached.
 func logDACLTemplateFor() (dacl *windows.ACL, protected bool, aces []logACE, err error) {
 	c := &logDACLTemplate
 	c.mu.Lock()
@@ -219,15 +202,14 @@ func logDACLTemplateFor() (dacl *windows.ACL, protected bool, aces []logACE, err
 	return c.dacl, c.protected, c.aces, nil
 }
 
-// restrictLogDACL ensures the open log file's DACL restricts access to SYSTEM,
-// Administrators, and the current process account (idempotent).
+// restrictLogDACL restricts the open log file's DACL to SYSTEM, Administrators
+// and the process account (idempotent).
 func restrictLogDACL(f *os.File) (changed bool, err error) {
 	return restrictLogDACLOnHandle(f, false)
 }
 
 func restrictLogDACLOnHandle(f *os.File, hasWriteDAC bool) (changed bool, err error) {
-	// The restricted template is process-constant, so it is built once and
-	// reused: the periodic recheck then costs one GetSecurityInfo read.
+	// The template is process-constant, so the recheck costs one GetSecurityInfo.
 	dacl, wantProtected, wantAces, err := logDACLTemplateFor()
 	if err != nil {
 		return false, err
@@ -236,14 +218,8 @@ func restrictLogDACLOnHandle(f *os.File, hasWriteDAC bool) (changed bool, err er
 	if err != nil {
 		return false, fmt.Errorf("log DACL: read current descriptor: %w", err)
 	}
-	// Compare SEMANTICALLY (protection bit + per-ACE trustees/masks/flags,
-	// trustees rendered as raw SIDs), never by rendered SDDL string: the
-	// SDDL renderer name-resolves well-known accounts (the runner's
-	// RID-500 local Administrator comes back "LA") and canonicalizes ACE
-	// flags, so a string comparison never converges on such hosts — and
-	// the periodic recheck would re-apply and Warn every 5 minutes
-	// forever. Both tables derive from the same walker, so the
-	// comparison is a fixed-point for a compliant file.
+	// Compare SEMANTICALLY, never by rendered SDDL: the renderer resolves account
+	// names and canonicalizes flags, so strings would never converge.
 	if cur == nil {
 		// No descriptor at all: fall through to replace.
 	} else if curProtected, curAces, cerr := logDACLTable(cur); cerr == nil && wantProtected && curProtected && sameLogDACL(wantAces, curAces) {
@@ -251,10 +227,9 @@ func restrictLogDACLOnHandle(f *os.File, hasWriteDAC bool) (changed bool, err er
 	}
 	targetHandle := windows.Handle(f.Fd())
 	if !hasWriteDAC {
-		// f was opened via os.OpenFile (O_WRONLY without WRITE_DAC). Open a
-		// WRITE_DAC handle with FILE_FLAG_OPEN_REPARSE_POINT and verify
-		// os.SameFile against f before mutating the DACL on the handle,
-		// avoiding a by-name SetNamedSecurityInfo race/reparse follow.
+		// f lacks WRITE_DAC: open a WRITE_DAC handle with
+		// FILE_FLAG_OPEN_REPARSE_POINT and verify os.SameFile, avoiding a by-name
+		// SetNamedSecurityInfo race.
 		fi, serr := f.Stat()
 		if serr != nil {
 			return false, fmt.Errorf("log DACL: stat open file: %w", serr)

@@ -34,6 +34,7 @@ pages here go deeper.
 
 | Guide | Covers |
 | --- | --- |
+| [Architecture](architecture.md) | Package layout, concurrency model, metrics balance, reload/straggler lifecycle, and security boundaries |
 | [Wire protocol](wire-protocol.md) | The 24/32-byte UDP datagram, HMAC coverage, and MTU sweep probes |
 | [Security](security.md) | Allowlist, HMAC, the replay window, metrics auth and TLS |
 | [Release signing](release-signing.md) | Code-signing the Windows binaries: cosign/SLSA vs Authenticode, and the free/OSS options |
