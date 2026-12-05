@@ -6,17 +6,14 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
-// RTTBuckets are the explicit histogram buckets for link_rtt_seconds.
-// Fixed values (not generated) avoid floating-point label artifacts.
-// They span sub-100ms LAN links up to the RTO cap (DefaultMaxRTO = 3s).
-// The 3s edge keeps samples from degraded-but-alive links (RTT between
-// 2.5s and the 3s RTO cap) out of +Inf so histogram_quantile stays exact.
-// Buckets above the RTO cap would be dead weight: any probe unresolved
-// past the RTO is counted as loss and its late response discarded. One
-// exception, deliberately left to +Inf: a link whose SRTT exceeds 1.5s
-// applies a timeout ABOVE the 3s cap (CurrentRTO floors at 2*SRTT so such
-// links are not falsely timed out), and its late-but-real samples land in
-// +Inf — see the RTOEstimate Help text.
+// RTTBuckets are the explicit histogram buckets for link_rtt_seconds. Fixed
+// values (not generated) avoid floating-point label artifacts. They span
+// sub-100ms LAN links up to the RTO cap (DefaultMaxRTO = 3s); the 3s edge keeps
+// samples from degraded-but-alive links out of +Inf so histogram_quantile stays
+// exact. One exception, deliberately left to +Inf: a link whose SRTT exceeds 1.5s
+// applies a timeout ABOVE the 3s cap (CurrentRTO floors at 2*SRTT so such links
+// are not falsely timed out), and its late-but-real samples land in +Inf — see
+// the RTOEstimate Help text.
 var RTTBuckets = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 3.0}
 
 // Prometheus metric descriptors. All use the label set {source, target, address}.
@@ -61,18 +58,18 @@ var (
 		Name: "link_probes_inflight",
 		Help: "Current number of probes sent but waiting for a response or timeout. Grows during stalls.",
 	}, []string{"source", "target", "address"})
-	// RTTSeconds is a classic histogram with explicit buckets.
-	// Quantiles and means are derived in PromQL via
-	// rate()/histogram_quantile() so any time window can be queried.
+	// RTTSeconds is a classic histogram with explicit buckets. Quantiles and
+	// means are derived in PromQL via rate()/histogram_quantile() so any time
+	// window can be queried.
 	RTTSeconds = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Name:    "link_rtt_seconds",
 		Help:    "Round-trip time in seconds. Samples beyond the largest finite bucket (3s) are those that outlived the 3s RTO cap: a link whose applied RTO exceeds 3s (SRTT above 1.5s), a fixed -timeout above 3s, or simply an echo that missed its RTO by up to one probe interval (the deadline is the first tick after it expires).",
 		Buckets: RTTBuckets,
 	}, []string{"source", "target", "address"})
 	// JitterSeconds is the smoothed RTT jitter (RFC 3550 §6.4.1:
-	// J += (|D(i-1,i)| - J)/16) computed from consecutive probe RTT
-	// deltas. The estimate resets after any gap in sequence numbers
-	// (a timed-out probe), so link recovery never spikes the gauge.
+	// J += (|D(i-1,i)| - J)/16) computed from consecutive probe RTT deltas. The
+	// estimate resets after any gap in sequence numbers (a timed-out probe), so
+	// link recovery never spikes the gauge.
 	JitterSeconds = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "link_rtt_jitter_seconds",
 		Help: "Smoothed RTT jitter in seconds (RFC 3550, consecutive RTT deltas). Resets to 0 on the first echo after a sequence gap (a timed-out probe), so recovery never feeds an artificial spike into the estimate; during a full outage the gauge holds its last value until that echo arrives.",
@@ -139,15 +136,12 @@ func InitMetrics() {
 }
 
 // SeedMetrics initialises every metric series for each target so they all
-// surface in /metrics output even before the first event. Resolving a
-// target's handles via newTargetMetrics creates the series; no explicit
-// zero write is needed. source is the topology label applied to every
-// series (e.g. the local datacenter).
+// surface in /metrics output even before the first event. Resolving a target's
+// handles via newTargetMetrics creates the series; no explicit zero write is
+// needed. source is the topology label applied to every series (e.g. the local
+// datacenter).
 func SeedMetrics(source string, targets []Target) {
 	for _, t := range targets {
-		// Resolving the handles creates the series. The explicit Add(0)/
-		// Set(0) writes this used to carry were no-ops and a fourth place
-		// to edit whenever a client metric is added.
 		_ = newTargetMetrics(source, t)
 	}
 }

@@ -15,87 +15,76 @@ import (
 )
 
 const (
-	// MaxDatagramSize bounds each read so oversized or foreign datagrams
-	// are seen whole and dropped instead of truncated.
+	// MaxDatagramSize bounds each read so oversized or foreign datagrams are
+	// seen whole and dropped instead of truncated.
 	MaxDatagramSize = 1500
-	// maxReplayWindow bounds how far a probe's timestamp may drift from
-	// the server clock before it is rejected as a captured-and-replayed
-	// frame (the HMAC alone cannot distinguish a replay). Requires
-	// approximately synchronized clocks between nodes (e.g. NTP); 30s
-	// tolerates typical WAN skew.
+	// maxReplayWindow bounds how far a probe's timestamp may drift from the
+	// server clock before it is rejected as a captured-and-replayed frame (the
+	// HMAC alone cannot distinguish a replay). Requires approximately
+	// synchronized clocks between nodes (e.g. NTP); 30s tolerates typical WAN
+	// skew.
 	maxReplayWindow = 30 * time.Second
-	// dynSweepInterval rate-limits the DynClientTTL sweep below: it walks
-	// the whole dynamic client map under dynMu, so running it on every
-	// resolve would be O(len(dyn)) at packet rate.
+	// dynSweepInterval rate-limits the DynClientTTL sweep: it walks the whole
+	// dynamic client map under dynMu.
 	dynSweepInterval = time.Second
-	// maxConsecutiveServerReadFails bounds successive UNEXPECTED read
-	// errors. ICMP-derived errors are classified out (a vanished client, or
-	// a spoofed source inside the allowlist, is a normal condition — on
-	// Windows it even arrives as a read error), so what remains is a
-	// genuinely misbehaving socket. A bare `continue` there would spin at
-	// Debug level forever; the loop instead logs once at Error, sleeps
-	// serverReadErrorBackoff between attempts, and keeps serving, because a
-	// responder that an unreachable peer can kill is worse than a slow one.
+	// maxConsecutiveServerReadFails bounds successive UNEXPECTED read errors.
+	// ICMP-derived errors are classified out, so what remains is a genuinely
+	// misbehaving socket: the loop logs once at Error, backs off, and keeps
+	// serving rather than spinning at Debug level.
 	maxConsecutiveServerReadFails = 10
 	serverReadErrorBackoff        = 100 * time.Millisecond
 )
 
 var (
-	// DynClientTTL ages out dynamically resolved (prefix-matched) clients
-	// and their metric series. It must comfortably exceed both the 30s
-	// replay window and any sane scrape interval (~15-60s): evicting a
-	// still-active client deletes its counters, so the next scrape would
-	// read the unaffected rate() as a restart. 10 minutes is far beyond
-	// both, yet bounded enough that a spoofed-source sweep cannot pin the
-	// MaxClientSeries slots forever. Exported (a var, not a const) for the
-	// same reason as MaxClientSeries: tests lower it to exercise eviction.
+	// DynClientTTL ages out dynamically resolved (prefix-matched) clients and
+	// their metric series. It must comfortably exceed both the 30s replay
+	// window and any sane scrape interval (~15-60s): evicting a still-active
+	// client deletes its counters, so the next scrape would read the
+	// unaffected rate() as a restart. Exported (a var, not a const) so tests
+	// can lower it to exercise eviction.
 	DynClientTTL = 10 * time.Minute
 )
 
 var (
-	// MaxPktsPerIP caps validated probes echoed per remote IP per second.
-	// UDP has no connection state, so a misconfigured or hostile prober
-	// would otherwise be able to flood the echo loop. A variable (not a
-	// constant) so tests can lower it. The cap must cover the largest
-	// supported client (MaxTargetsCount targets at the default 500ms
-	// interval = 2000 probes/sec), or a legit client's probes get
-	// silently dropped and its loss ratio reads artificially high.
+	// MaxPktsPerIP caps validated probes echoed per remote IP per second. UDP
+	// has no connection state, so a misconfigured or hostile prober could
+	// otherwise flood the echo loop. A variable so tests can lower it. The cap
+	// must cover the largest supported client (MaxTargetsCount targets at the
+	// default 500ms interval = 2000 probes/sec), or a legit client's probes get
+	// dropped and its loss ratio reads artificially high.
 	MaxPktsPerIP = 2000
 	// MaxPktsGlobal caps total echoed probes per second.
 	MaxPktsGlobal = 10000
 )
 
-// MaxClientSeries bounds how many distinct prefix-matched (CIDR)
-// client IPs get their own {source,client} metric series. Beyond it,
-// probes from new sources are dropped (client_overflow) instead of
-// growing the label space. A var so tests can lower it. Exact-IP
-// allowlist entries are unaffected: their handles are pre-resolved.
+// MaxClientSeries bounds how many distinct prefix-matched (CIDR) client IPs get
+// their own {source,client} metric series. Beyond it, probes from new sources
+// are dropped (client_overflow) instead of growing the label space. A var so
+// tests can lower it; exact-IP allowlist entries are unaffected (their handles
+// are pre-resolved).
 var MaxClientSeries = 1024
 
-// skewReplayed reports whether an authenticated frame's timestamp skew
-// exceeds the ±maxReplayWindow replay window. Extracted from the read
-// loop so the boundary comparison is unit-pinnable: over a real socket
-// the exact ±30s edge is untestable (processing delay drifts the observed
-// skew in both directions between capture and compare), so the open/fair
-// and >=/< semantics of the edge can only be pinned here. Deliberately
-// strict > and < — a frame exactly at the window edge is a live probe.
+// skewReplayed reports whether an authenticated frame's timestamp skew exceeds
+// the ±maxReplayWindow replay window. Extracted so the boundary is
+// unit-pinnable: over a real socket processing delay drifts the observed skew
+// in both directions. Deliberately strict > and < — a frame exactly at the
+// window edge is a live probe.
 func skewReplayed(skew time.Duration) bool {
 	return skew > maxReplayWindow || skew < -maxReplayWindow
 }
 
-// RunServer starts a UDP echo responder on addr. served is the
-// fail-closed allowlist of prober client IPs; it must be non-empty, or
-// the server refuses to start. Each accepted datagram — the header
-// (24 bytes, or 32 with HMAC) plus any bounded payload extension, with a
-// valid magic header — from an allowed source is echoed back to its
-// sender and counted in ServerProbesReceived under the remote IP. There
-// is no connection lifecycle: loss is measured exactly because UDP does
-// not retransmit. Blocks until ctx is cancelled, then closes the socket.
-// When echoSecret is non-empty, probes must start with the 32-byte HMAC
-// frame; this mitigates reflector spoofing where static magic alone
-// allows off-path 1:1 reflect to a victim allowlisted IP. During a
-// rotation, echoSecretOld (when non-empty) is also accepted so clients
-// can switch secrets one endpoint at a time.
+// RunServer starts a UDP echo responder on addr. served is the fail-closed
+// allowlist of prober client IPs; it must be non-empty, or the server refuses
+// to start. Each accepted datagram from an allowed source is echoed back to its
+// sender and counted in ServerProbesReceived under the remote IP. There is no
+// connection lifecycle: loss is measured exactly because UDP does not
+// retransmit. Blocks until ctx is cancelled, then closes the socket.
+//
+// When echoSecret is non-empty, probes must carry the 32-byte HMAC frame; this
+// mitigates reflector spoofing where static magic alone allows off-path 1:1
+// reflect to a victim allowlisted IP. During a rotation, echoSecretOld (when
+// non-empty) is also accepted so clients can switch secrets one endpoint at a
+// time.
 func RunServer(ctx context.Context, addr string, source string, allowed *Allowlist, echoSecret string, echoSecretOld ...string) error {
 	if allowed.Len() == 0 {
 		return errors.New("server requires a non-empty client allowlist (-allow); fail-closed")
@@ -103,16 +92,13 @@ func RunServer(ctx context.Context, addr string, source string, allowed *Allowli
 	if echoSecret == "" {
 		// A client configured with -echo-secret emits a 32-byte HMAC frame;
 		// without a secret here that frame is indistinguishable from a
-		// legitimate 24+8 payload probe (header ≤ size ≤ header+payload) and
-		// is echoed. A half-configured fleet (secret on clients, not on the
-		// server) therefore looks perfectly healthy while reflector
-		// protection is silently absent: set -echo-secret on BOTH ends.
+		// legitimate 24+8 payload probe and is echoed, so a half-configured
+		// fleet looks healthy while reflector protection is silently absent.
 		slog.Warn("-echo-secret is unset: HMAC-authenticated frames are indistinguishable from payload probes and will be echoed; set -echo-secret on BOTH ends, otherwise the allowlist is the only reflector protection")
-		// Without HMAC, any host that can spoof a source inside an
-		// allowlisted prefix can use the server as a 1:1 reflector towards
-		// that source (magic is a public constant). Exact IPs are
-		// comparatively narrow, so only warn per wide prefix — the ones
-		// that admit an attacker's spoofed address in practice.
+		// Without HMAC, any host that can spoof a source inside an allowlisted
+		// prefix can use the server as a 1:1 reflector towards that source
+		// (magic is a public constant). Exact IPs are comparatively narrow, so
+		// warn per wide prefix only.
 		for _, p := range allowed.prefix {
 			if p.Addr().Is4() {
 				if p.Bits() >= 24 {
@@ -131,9 +117,8 @@ func RunServer(ctx context.Context, addr string, source string, allowed *Allowli
 	slog.Info("Echo server listening (UDP)", "addr", addr)
 
 	// ctxWatcher closes the socket on cancellation and exits as soon as
-	// ServePacketConn returns, so RunServer leaves no goroutine behind on
-	// any return path (a read loop killed by an external pc.Close, a
-	// panic recovery, or a live ctx) — the socket close is idempotent.
+	// ServePacketConn returns, so RunServer leaves no goroutine behind on any
+	// return path (the socket close is idempotent).
 	serveDone := make(chan struct{})
 	defer close(serveDone)
 	go func() {
@@ -174,9 +159,9 @@ type serverDropCounters struct {
 }
 
 func newServerDropCounters(source string) serverDropCounters {
-	// Pre-resolve the fixed set of drop reasons once, so a dropped
-	// datagram (the flood case) costs no label-map hashing. If a new drop
-	// reason is added, add a field here and to the Help text in metrics.go.
+	// Pre-resolve the fixed set of drop reasons once, so a dropped datagram
+	// (the flood case) costs no label-map hashing. If a new drop reason is
+	// added, add a field here and to the Help text in metrics.go.
 	return serverDropCounters{
 		invalidAddr:    ServerProbesDropped.WithLabelValues(source, "invalid_addr"),
 		allowlist:      ServerProbesDropped.WithLabelValues(source, "allowlist"),
@@ -220,17 +205,15 @@ func (c *dynClientCache) sweepExpired(now time.Time) {
 }
 
 // resolve returns the metric handles for ip, creating them on first sight.
-// now is the caller's single time.Now() for the packet: lastSeen freshness
-// and the sweep gate both key off it rather than reading the clock again.
+// now is the caller's single time.Now() for the packet.
 func (c *dynClientCache) resolve(now time.Time, ip netip.Addr) (clientHandles, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	// Sweep on every resolve, not only under MaxClientSeries pressure:
-	// below the cap an expired client's series would otherwise be
-	// exported forever at its last value (a frozen link_server_clock_skew
-	// alert that can never resolve). Time-gated because the walk is
-	// O(len(entries)) under the lock; a live client refreshes lastSeen on
-	// each resolve, so it is never evicted.
+	// Sweep on every resolve, not only under MaxClientSeries pressure: below
+	// the cap an expired client's series would otherwise be exported forever
+	// at its last value (a frozen clock-skew alert that can never resolve).
+	// Time-gated because the walk is O(len(entries)) under the lock; a live
+	// client refreshes lastSeen on each resolve.
 	if now.Sub(c.lastSweep) >= dynSweepInterval {
 		c.lastSweep = now
 		c.sweepExpired(now)
@@ -240,14 +223,10 @@ func (c *dynClientCache) resolve(now time.Time, ip netip.Addr) (clientHandles, b
 		c.entries[ip] = h
 		return h, true
 	}
-	// No extra sweep under pressure. This branch used to call
-	// sweepExpired on every frame from a new CIDR source while the map
-	// was full, i.e. a full MaxClientSeries walk per packet (~10.6us at
-	// 1024 entries), even though the gate above and the dedicated 1s
-	// sweeper already evict idle clients. A spoofed flood can now hold
-	// the map at its cap for at most one sweep interval; after that the
-	// sleeper releases the TTL-expired slots exactly as before, without
-	// the per-packet O(n).
+	// No sweep here: the gate above and the dedicated sweeper already evict
+	// idle clients, and a per-packet walk would be O(MaxClientSeries) under a
+	// spoofed flood. A flood can hold the map at its cap for at most one sweep
+	// interval.
 	if len(c.entries) >= MaxClientSeries {
 		return clientHandles{}, false
 	}
@@ -279,8 +258,8 @@ func (c *dynClientCache) startSweeper(ctx context.Context) func() {
 				return
 			case now := <-ticker.C:
 				c.mu.Lock()
-				// Record the sweep time so resolve()'s once-per-second gate
-				// does not walk the map a second time on the next probe.
+				// Record the sweep time so resolve()'s gate does not walk the
+				// map a second time on the next probe.
 				c.lastSweep = now
 				c.sweepExpired(now)
 				c.mu.Unlock()
@@ -316,12 +295,10 @@ type udpServer struct {
 }
 
 func newUDPServer(ctx context.Context, pc net.PacketConn, source string, allowed *Allowlist, echoSecret string, echoSecretOld ...string) *udpServer {
-	// Pre-resolve per-client metric handles for exact allowlist IPs once:
-	// only allowlisted IPs reach these metrics, so the set is bounded by
-	// the exact allowlist (max 256). Avoids the per-packet WithLabelValues
-	// hash+lookup on the hot path — the same resolve-once convention the
-	// client probe loop uses. Prefix-matched clients resolve their handles
-	// on demand under MaxClientSeries.
+	// Pre-resolve per-client metric handles for exact allowlist IPs once: the
+	// set is bounded by the exact allowlist (max 256), and resolving on demand
+	// would pay a WithLabelValues hash+lookup per packet. Prefix-matched clients
+	// resolve their handles on demand under MaxClientSeries.
 	handles := make(map[netip.Addr]clientHandles, len(allowed.exact))
 	for ip := range allowed.exact {
 		key := ip.String()
@@ -332,21 +309,19 @@ func newUDPServer(ctx context.Context, pc net.PacketConn, source string, allowed
 		}
 	}
 
-	// Reusable HMAC states for the read loop's verify chain (single
-	// goroutine, so one state per secret; crypto/hmac is not concurrent-
-	// safe). Built once instead of the previous 2-4 hmac.New per frame.
+	// Reusable HMAC states for the read loop's verify chain (single goroutine,
+	// so one state per secret; crypto/hmac is not concurrent-safe).
 	var curMAC, oldMAC *probeMACer
 	expectedSize := PayloadSize
 	if echoSecret != "" {
 		expectedSize = PayloadSizeWithHMAC
 		curMAC = newProbeMACer(echoSecret)
-		// The EMPTY old secret must be rejected here, not tolerated
-		// downstream: main passes the (usually empty) -echo-secret-old as a
-		// one-element variadic, and a zero-length key is a perfectly valid
-		// HMAC key — newProbeMACer("") would silently install a verifier for
-		// HMAC-SHA256(key ""), so any off-path host could tag its own frames
-		// and get them echoed (reflection, plus the victim's per-IP budget
-		// burned) while the server looks correctly configured.
+		// The EMPTY old secret must be rejected here: main passes the
+		// (usually empty) -echo-secret-old as a one-element variadic, and a
+		// zero-length key is a valid HMAC key — newProbeMACer("") would
+		// install a verifier for HMAC-SHA256(key ""), letting any off-path
+		// host tag its own frames and get them echoed while the server looks
+		// correctly configured.
 		if len(echoSecretOld) > 0 && echoSecretOld[0] != "" {
 			oldMAC = newProbeMACer(echoSecretOld[0])
 		}
@@ -368,8 +343,7 @@ func newUDPServer(ctx context.Context, pc net.PacketConn, source string, allowed
 		echoErrors:       ServerEchoErrors.WithLabelValues(source),
 		unauthHMACFrames: ServerUnauthHMACFrames.WithLabelValues(source),
 		// A replayed or stale frame, and a failed echo write, are both
-		// repeating conditions a flood can trigger per packet: log the
-		// first one and then at most once per minute.
+		// per-packet repeating conditions: log the first, then once a minute.
 		lastReplayLog: logThrottle{interval: time.Minute},
 		lastWriteLog:  logThrottle{interval: time.Minute},
 	}
@@ -387,9 +361,9 @@ func (s *udpServer) handleReadError(err error) bool {
 		slog.Debug("UDP read error (peer unreachable)", "err", err)
 		return true
 	}
-	// Unexpected read errors on an unconnected UDP socket are
-	// transient; the loop survives them, but bounded so a socket that
-	// fails persistently cannot peg a core at Debug level.
+	// Unexpected read errors on an unconnected UDP socket are transient; the
+	// loop survives them, but bounded so a persistently failing socket cannot
+	// peg a core at Debug level.
 	s.consecutiveReadFails++
 	if s.consecutiveReadFails >= maxConsecutiveServerReadFails {
 		if !s.warnedReadErrors {
@@ -409,13 +383,11 @@ func (s *udpServer) handleReadError(err error) bool {
 }
 
 func (s *udpServer) handlePacket(buf []byte, n int, raddr net.Addr) {
-	// Cheap untrusted-source rejection MUST stay ahead of crypto
-	// work: any internet host must not be able to buy HMAC-SHA256
-	// CPU per flood packet on a latency-measuring box. The echo
-	// responder is UDP-only, so ReadFrom yields a *net.UDPAddr whose
-	// IP converts to a netip.Addr with no allocation and no string
-	// round-trip: the string form is materialised only when a log line
-	// or a new metric series actually needs it.
+	// Cheap untrusted-source rejection MUST stay ahead of crypto work: any
+	// internet host must not be able to buy HMAC-SHA256 CPU per flood packet.
+	// ReadFrom yields a *net.UDPAddr whose IP converts to a netip.Addr with no
+	// allocation; the string form is materialised only when a log line or a
+	// new metric series needs it.
 	ua, ok := raddr.(*net.UDPAddr)
 	if !ok {
 		s.drops.invalidAddr.Inc()
@@ -431,17 +403,15 @@ func (s *udpServer) handlePacket(buf []byte, n int, raddr net.Addr) {
 		s.drops.allowlist.Inc()
 		return
 	}
-	// One clock read per datagram: the rate limiter windows, the replay
-	// window and the dynamic-client cache all key off this instant, so a
-	// packet costs a single time.Now() instead of one per stage.
+	// One clock read per datagram: the rate limiter windows, the replay window
+	// and the dynamic-client cache all key off this instant.
 	now := time.Now()
-	// Deliberate invariant: the global budget is charged pre-validation
-	// so total work in this loop, HMAC-SHA256 included, is bounded by
-	// MaxPktsGlobal; the per-IP budget is charged post-validation so
-	// only frames that actually authenticate can spend a legit
-	// client's allowance (spoofed junk inside an allowed CIDR must not
-	// fake 100% loss for that client).
-	if reason := s.rl.chargeGlobal(now); reason != "" {
+	// Deliberate invariant: the global budget is charged pre-validation so total
+	// loop work, HMAC-SHA256 included, is bounded by MaxPktsGlobal; the per-IP
+	// budget is charged post-validation so only frames that actually
+	// authenticate can spend a legit client's allowance (spoofed junk inside an
+	// allowed CIDR must not fake 100% loss for that client).
+	if !s.rl.chargeGlobal(now) {
 		s.drops.rateGlobal.Inc()
 		return
 	}
@@ -455,13 +425,14 @@ func (s *udpServer) handlePacket(buf []byte, n int, raddr net.Addr) {
 		s.drops.magic.Inc()
 		return
 	}
-	// Count bare 32B frames received without -echo-secret as half-configured HMAC.
-	// Larger 32B+payload frames are indistinguishable from valid -payload probes.
+	// Count bare 32B frames received without -echo-secret as half-configured
+	// HMAC. Larger 32B+payload frames are indistinguishable from valid
+	// -payload probes.
 	if s.echoSecret == "" && n == PayloadSizeWithHMAC {
 		s.unauthHMACFrames.Inc()
 	}
-	// Authenticate and check replay window BEFORE handle resolution so unauthenticated
-	// sources cannot consume MaxClientSeries slots or inflate label cardinality.
+	// Authenticate and check the replay window BEFORE handle resolution so
+	// unauthenticated sources cannot consume MaxClientSeries slots.
 	var skew time.Duration
 	if s.echoSecret != "" {
 		seq := binary.LittleEndian.Uint64(buf[8:16])
@@ -485,25 +456,24 @@ func (s *udpServer) handlePacket(buf []byte, n int, raddr net.Addr) {
 			return
 		}
 	}
-	// Echo-loop guard: a frame identical to one recently echoed (same
-	// source, seq, timestamp) is a bounce off another responder (or an
-	// in-window replay), not a live probe — echoing it again would
-	// sustain the loop forever. Runs BEFORE per-IP charge and BEFORE handle
+	// Echo-loop guard: a frame identical to one recently echoed (same source,
+	// seq, timestamp) is a bounce off another responder (or an in-window replay),
+	// not a live probe. Runs BEFORE the per-IP charge and BEFORE handle
 	// resolution so a dup never spends budget or allocates a series.
 	key := echoFrameKey(na, buf)
 	if _, dup := s.guard.seen[key]; dup {
 		s.drops.dup.Inc()
 		return
 	}
-	// Per-IP budget is charged here, after authentication (or, with no
-	// secret, after size/magic) and after the dup guard.
-	if reason := s.rl.chargeIP(now, na); reason != "" {
+	// Per-IP budget is charged after authentication (or, with no secret, after
+	// size/magic) and after the dup guard.
+	if !s.rl.chargeIP(now, na) {
 		s.drops.rateIP.Inc()
 		return
 	}
-	// Resolve the per-client metric handles last: exact allowlist IPs hit
-	// the pre-resolved map with no lock, while prefix matches go through
-	// the capped dynamic map.
+	// Resolve the per-client metric handles last: exact allowlist IPs hit the
+	// pre-resolved map with no lock, prefix matches go through the capped
+	// dynamic map.
 	h, pre := s.handles[na]
 	if !pre {
 		res, resOK := s.dyn.resolve(now, na)
@@ -514,22 +484,19 @@ func (s *udpServer) handlePacket(buf []byte, n int, raddr net.Addr) {
 		h = res
 	}
 	if s.echoSecret != "" {
-		// The gauge is set only for in-window frames: a single replayed
-		// authenticated frame would otherwise peg the skew gauge at
-		// hours and trip the ClockSkewApproaching alert.
+		// Only in-window frames: a single replayed authenticated frame would
+		// otherwise peg the skew gauge at hours and trip the ClockSkew alert.
 		h.skew.Set(skew.Seconds())
 	}
 
 	h.recv.Inc()
-	// Record the identity immediately BEFORE the echo write, not after
-	// a successful write: the check→record window must not include the
-	// write syscall, and in secret-less mode a registered-but-unechoed
-	// identity merely loses that one frame instead of opening a race window.
+	// Record the identity immediately BEFORE the echo write: the
+	// check→record window must not include the write syscall.
 	s.guard.record(key)
 	if nw, err := s.pc.WriteTo(buf[:n], raddr); err != nil {
 		if s.ctx.Err() == nil {
 			s.echoErrors.Inc()
-			if s.lastWriteLog.allow(time.Now()) {
+			if s.lastWriteLog.allow(now) {
 				slog.Warn("UDP echo write failed (further failures logged at most once per minute)", "addr", raddr, "bytes", nw, "err", err)
 			}
 		}
@@ -552,33 +519,26 @@ func (s *udpServer) serve() error {
 	}
 }
 
-// ServePacketConn runs the UDP echo loop on pc. Datagrams whose size is
-// the expected header (PayloadSize, or PayloadSizeWithHMAC when a secret
-// is set) plus a bounded payload extension, with a valid magic header
-// from an allowlisted source, are echoed and counted; everything else is
-// dropped. The allowlist is
-// fail-closed: an empty or nil map admits no clients, so only permitted
-// prober IPs can drive the echo responder or contribute metric labels.
-// Per-IP and global rate limits bound echo processing. Datagram
-// handling order is deliberate: the fail-closed allowlist and the global
-// rate charge run ahead of any per-packet validation work, so a flood
-// from a non-allowlisted host costs no crypto and no metric work;
-// validation (size, magic, HMAC, replay window) then runs ahead of the
-// per-IP charge, so only frames that actually authenticate can spend a
-// client's per-IP budget, and the dup guard runs ahead of the per-IP
-// charge but before any metric-handle resolution: a frame identical to
-// one recently echoed (same source, seq, timestamp — an echo loop or an
-// in-window replay) is dropped as dup, never spends a client's per-IP
-// budget, and never allocates a series or a MaxClientSeries slot. Blocks
-// until ctx is cancelled or pc is closed.
-// A recovered panic is returned as an error so callers treat it as a
-// fatal failure, never a clean exit.
-// When echoSecret is non-empty, only HMAC-authenticated datagrams with a
-// fresh timestamp are accepted; this mitigates reflector spoofing
-// (SEC22). When empty, backward-compatible 24-byte-header datagrams (plus
-// any bounded payload) are accepted.
-// During a rotation, echoSecretOld (when set) is also accepted so clients
-// can switch to the new secret one endpoint at a time.
+// ServePacketConn runs the UDP echo loop on pc. Datagrams with a valid magic
+// header from an allowlisted source, sized as the expected header
+// (PayloadSize, or PayloadSizeWithHMAC when a secret is set) plus a bounded
+// payload extension, are echoed and counted; everything else is dropped.
+// Blocks until ctx is cancelled or pc is closed.
+//
+// The allowlist is fail-closed: an empty or nil map admits no clients, so only
+// permitted prober IPs can drive the responder or contribute metric labels.
+// Datagram handling order is deliberate: the allowlist and the global rate
+// charge run ahead of any per-packet validation, validation (size, magic,
+// HMAC, replay window) runs ahead of the per-IP charge, and the dup guard runs
+// ahead of the per-IP charge too but before any metric-handle resolution — so
+// spoofed junk costs no crypto, cannot spend a client's budget, and cannot
+// allocate a series or a MaxClientSeries slot.
+//
+// A recovered panic is returned as an error so callers treat it as a fatal
+// failure, never a clean exit. When echoSecret is non-empty only
+// HMAC-authenticated datagrams with a fresh timestamp are accepted (reflector
+// spoofing mitigation, SEC22); echoSecretOld (when set) is also accepted during
+// a rotation so clients can switch secrets one endpoint at a time.
 func ServePacketConn(ctx context.Context, pc net.PacketConn, source string, allowed *Allowlist, echoSecret string, echoSecretOld ...string) (retErr error) {
 	defer func() {
 		if r := recover(); r != nil {

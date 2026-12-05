@@ -6,10 +6,10 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
-// targetMetrics holds pre-resolved Prometheus metric handles for one
-// target. Resolving each handle once avoids the label hash + map lookup
-// (and its mutex) on every probe event — the hottest path in the prober.
-// The handles stay valid for the lifetime of the probe loop.
+// targetMetrics holds pre-resolved Prometheus metric handles for one target.
+// Resolving each handle once avoids the label hash + map lookup (and its mutex)
+// on every probe event — the hottest path in the prober. The handles stay valid
+// for the lifetime of the probe loop.
 type targetMetrics struct {
 	sent      prometheus.Counter
 	sendErr   prometheus.Counter
@@ -26,8 +26,8 @@ type targetMetrics struct {
 	mtuSent prometheus.Counter
 	mtuLost prometheus.Counter
 	pathMTU prometheus.Gauge
-	// Internal-error handles, pre-resolved with their reason so the failure
-	// paths do not pay a label lookup (and never race the vec mutex).
+	// Internal-error handles, pre-resolved with their reason so the failure paths
+	// do not pay a label lookup (and never race the vec mutex).
 	internalPanic      prometheus.Counter
 	internalReaderDead prometheus.Counter
 	internalDialRetry  prometheus.Counter
@@ -37,8 +37,8 @@ type targetMetrics struct {
 	status *StatusRegistry
 }
 
-// newTargetMetrics resolves (and thereby creates) the metric series for
-// a single target and returns direct handles to them.
+// newTargetMetrics resolves (and thereby creates) the metric series for a single
+// target and returns direct handles to them.
 func newTargetMetrics(source string, t Target) targetMetrics {
 	return targetMetrics{
 		sent:               ProbesSent.WithLabelValues(source, t.Name, t.Address),
@@ -63,14 +63,12 @@ func newTargetMetrics(source string, t Target) targetMetrics {
 	}
 }
 
-// emitTargetStatus writes the /status snapshot for one target. It is the
-// single definition of the snapshot shape, shared by the echo loop's
-// per-interval refresh and the link_up transitions that happen OUTSIDE that
-// refresh (persistent write failures, reader death, panic restart). Without
-// the out-of-band emissions /status reports link_up:true for up to a full
-// interval after the gauge already dropped to 0 — the frozen-green failure
-// mode, surfaced at /status instead of in Prometheus. Nil-safe: the
-// registry's Update is nil-receiver-safe.
+// emitTargetStatus writes the /status snapshot for one target. It is the single
+// definition of the snapshot shape, shared by the echo loop's per-interval refresh
+// and the link_up transitions that happen OUTSIDE that refresh (persistent write
+// failures, reader death, panic restart). Without the out-of-band emissions
+// /status reports link_up:true for up to a full interval after the gauge already
+// dropped to 0. Nil-safe: the registry's Update is nil-receiver-safe.
 func emitTargetStatus(m targetMetrics, state *probeLoopState, stats *AdaptiveStats, rto time.Duration, sendFailures, pending int) {
 	// SocketAge is meaningless before the first dial (zero time.Time) and
 	// LastEchoAge is -1 until the first matched echo.
@@ -99,14 +97,14 @@ func emitTargetStatus(m targetMetrics, state *probeLoopState, stats *AdaptiveSta
 	})
 }
 
-// deleteTargetSeries withdraws every client-side series for a target that
-// was REMOVED from the targets file. Registration in a Prometheus vec is
-// permanent: staleness only kicks in once a series DISAPPEARS from a
-// scrape, and a still-registered series keeps being exported at its last
-// value — a decommissioned target would export link_up=1 forever. Deleting
-// is the only way to actually withdraw it. A CHANGED target (same name,
-// new address/interval/timeout) keeps its series: it is still the same
-// monitored endpoint, so the counters must stay continuous.
+// deleteTargetSeries withdraws every client-side series for a target that was
+// REMOVED from the targets file. Registration in a Prometheus vec is permanent:
+// staleness only kicks in once a series DISAPPEARS from a scrape, and a
+// still-registered series keeps being exported at its last value — a
+// decommissioned target would export link_up=1 forever. Deleting is the only way
+// to actually withdraw it. A CHANGED target (same name, new
+// address/interval/timeout) keeps its series: still the same monitored endpoint,
+// so the counters must stay continuous.
 func deleteTargetSeries(source string, t Target) {
 	labels := prometheus.Labels{"source": source, "target": t.Name, "address": t.Address}
 	ProbesSent.DeletePartialMatch(labels)
@@ -126,11 +124,11 @@ func deleteTargetSeries(source string, t Target) {
 	PathMTUBytes.DeletePartialMatch(labels)
 }
 
-// responseBufferCapacity computes respCh's buffer size for one probe
-// loop. A var-free function so tests can pin the sizing rule: the static
-// pair is clamped 100..maxPendingWindow, and -adaptive pins the channel
-// to maxPendingWindow because the applied RTO (floor max(200ms, 2*SRTT))
-// can legitimately hold the full window in flight.
+// responseBufferCapacity computes respCh's buffer size for one probe loop. A
+// var-free function so tests can pin the sizing rule: the static pair is clamped
+// 100..maxPendingWindow, and -adaptive pins the channel to maxPendingWindow
+// because the applied RTO (floor max(200ms, 2*SRTT)) can legitimately hold the
+// full window in flight.
 func responseBufferCapacity(cfg Config) int {
 	if cfg.Adaptive {
 		return maxPendingWindow

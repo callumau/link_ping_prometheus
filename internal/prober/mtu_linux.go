@@ -10,12 +10,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// setDontFragment turns the socket into a PMTUD prober: datagrams larger
-// than the path can carry are dropped by the kernel/routers instead of
-// being silently fragmented, so a no-echo at size N means "the path does
-// not survive N". IPv4 via IP_MTU_DISCOVER=PMTUDISC_DO, IPv6 via
-// IPV6_MTU_DISCOVER=PMTUDISC_DO. No ICMP involved: survival is inferred
-// purely from echo/no-echo.
+// setDontFragment turns the socket into a PMTUD prober: datagrams larger than
+// the path can carry are dropped by the kernel/routers instead of being silently
+// fragmented, so a no-echo at size N means "the path does not survive N". IPv4
+// via IP_MTU_DISCOVER=PMTUDISC_DO, IPv6 via IPV6_MTU_DISCOVER=PMTUDISC_DO. No
+// ICMP involved: survival is inferred purely from echo/no-echo.
 func setDontFragment(conn net.Conn) error {
 	sc, ok := conn.(syscallConn)
 	if !ok {

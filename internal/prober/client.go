@@ -24,37 +24,34 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-// stopDrain resets a timer and drains a possibly-queued tick so Reset
-// starts clean (Go's Reset contract), used by the probe ticker and the MTU
-// sweep timer.
-func stopDrain(t *time.Timer) {
-	if !t.Stop() {
-		select {
-		case <-t.C:
-		default:
-		}
+// clampDeadline returns now+d, clamped to ctx's deadline when that is sooner, so
+// a blocked socket op cannot outlive the caller's cancellation.
+func clampDeadline(ctx context.Context, now time.Time, d time.Duration) time.Time {
+	dl := now.Add(d)
+	if cd, ok := ctx.Deadline(); ok && cd.Before(dl) {
+		return cd
 	}
+	return dl
 }
 
-// maxConsecutiveWriteFails bounds how many successive local send errors
-// are treated as transient before the target is marked down (link_up=0)
-// at Error level — a frozen link_up while nothing is being probed is the
-// worst failure mode for a monitor.
+// maxConsecutiveWriteFails bounds how many successive local send errors are
+// treated as transient before the target is marked down (link_up=0) at Error
+// level — a frozen link_up while nothing is being probed is the worst failure
+// mode for a monitor.
 const maxConsecutiveWriteFails = 3
 
 // probeRetryPause is the bounded pause before probeTarget re-dials after a
-// failed dial, a dead reader, or a panic restart. A persistent failure must
-// not spin dial -> failure with no pause.
+// failed dial, a dead reader, or a panic restart.
 const probeRetryPause = time.Second
 
 // retryProbeLoop is the shared failure tail of probeTarget's dial-retry,
-// reader-death and panic-restart paths: it logs through logf (throttled by
-// the caller, nil to log nothing), then pauses before the next dial.
+// reader-death and panic-restart paths: it logs through logf (throttled by the
+// caller, nil to log nothing), then pauses before the next dial.
 // resetProbeState asserts that nothing is being probed during the pause —
-// link_up cleared and /status re-emitted with a zero socket age so /readyz
-// stops reporting ready. The reader-death path passes false: handleReaderDead
-// already made that call, and a single blip must not flap link_up. Returns
-// false when ctx was cancelled during the pause, i.e. probeTarget must return.
+// link_up cleared and /status re-emitted with a zero socket age so /readyz stops
+// reporting ready. The reader-death path passes false: handleReaderDead already
+// made that call, and a single blip must not flap link_up. Returns false when ctx
+// was cancelled during the pause, i.e. probeTarget must return.
 func retryProbeLoop(ctx context.Context, m targetMetrics, state *probeLoopState, stats *AdaptiveStats, resetProbeState bool, logf func()) bool {
 	if resetProbeState {
 		m.linkUp.Set(0)
@@ -71,29 +68,25 @@ func retryProbeLoop(ctx context.Context, m targetMetrics, state *probeLoopState,
 }
 
 // errReconnect is a sentinel returned by the echo loop to request a socket
-// re-dial (DNS re-resolution) once ReconnectInterval has elapsed. It is
-// not a panic and is returned only when no probes are in flight.
+// re-dial (DNS re-resolution) once ReconnectInterval has elapsed.
 var errReconnect = errors.New("periodic reconnect")
 
-// errReaderDead is returned by the echo loop when its reader goroutine has
-// died: with nobody reading the socket every probe is a guaranteed
-// timeout, so the caller re-dials immediately instead of probing a socket
-// whose responses are silently discarded.
+// errReaderDead is returned by the echo loop when its reader goroutine has died:
+// with nobody reading the socket every probe is a guaranteed timeout, so the
+// caller re-dials immediately.
 var errReaderDead = errors.New("UDP reader stopped")
 
-// dialUDP dials a UDP socket. Kept as a package variable so tests can
-// substitute a failing dialer to exercise the dial-retry path
-// deterministically, without a flaky DNS dependency.
+// dialUDP dials a UDP socket. A package variable so tests can substitute a
+// failing dialer to exercise the dial-retry path without a DNS dependency.
 var dialUDP = func(ctx context.Context, network, address string) (net.Conn, error) {
 	return (&net.Dialer{}).DialContext(ctx, network, address)
 }
 
-// probeLoopState carries per-target state that must survive socket
-// re-dials (periodic DNS re-resolution): jitter, link_up miss counting,
-// and the sequence counter. seq lives here so it stays monotonic across
-// reconnects — the reconnect only happens with an empty pending set, so
-// the next sequence is naturally prev+1 and the RFC 3550 gap check does
-// not spuriously reset jitter.
+// probeLoopState carries per-target state that must survive socket re-dials
+// (periodic DNS re-resolution): jitter, link_up miss counting, and the sequence
+// counter. seq lives here so it stays monotonic across reconnects — the
+// reconnect only happens with an empty pending set, so the next sequence is
+// naturally prev+1 and the RFC 3550 gap check does not spuriously reset jitter.
 type probeLoopState struct {
 	seq               uint64
 	consecutiveMisses int
@@ -101,31 +94,31 @@ type probeLoopState struct {
 	prevRTT           float64
 	prevSeq           uint64
 	havePrev          bool
-	// linkUp mirrors the link_up gauge for the /status snapshot (set at
-	// the same sites as the gauge); socketStart is the current socket's
-	// dial time for the age readout. lastEcho is the receive time of the
-	// most recent matched echo (main loop goroutine only).
+	// linkUp mirrors the link_up gauge for the /status snapshot (set at the same
+	// sites as the gauge); socketStart is the current socket's dial time for the
+	// age readout. lastEcho is the receive time of the most recent matched echo
+	// (main loop goroutine only).
 	linkUp      bool
 	socketStart time.Time
 	lastEcho    time.Time
-	// pathMTU is written by the MTU sweep goroutine and read by the main
-	// loop for the /status snapshot; atomic because of the two goroutines.
+	// pathMTU is written by the MTU sweep goroutine and read by the main loop
+	// for the /status snapshot; atomic because of the two goroutines.
 	pathMTU atomic.Int64
-	// rtoNs is the timeout the main loop is currently applying, in
-	// nanoseconds, published for the MTU sweep's probe deadline (see
-	// mtuDeadline): the sweep must wait as long as the main loop does, or an
-	// adaptive link whose RTT exceeds the configured -timeout could never
-	// discover anything. Atomic for the same two-goroutine reason.
+	// rtoNs is the timeout the main loop is currently applying, published for
+	// the MTU sweep's probe deadline (see mtuDeadline): the sweep must wait as
+	// long as the main loop does, or an adaptive link whose RTT exceeds the
+	// configured -timeout could never discover anything. Atomic for the same
+	// two-goroutine reason.
 	rtoNs atomic.Int64
 }
 
 // probeTarget runs the UDP probe loop for a single target until ctx is
-// cancelled. There is no connection lifecycle: datagrams sent into a dead
-// link vanish and time out naturally, so the loss ratio reads ~100%
-// during an outage without any fabricated counters. The loop does re-dial
-// periodically (only when idle) so a target hostname that changes IP via
-// DNS is re-resolved, and a dial failure — including a transient DNS
-// outage at startup — is retried rather than killing the target.
+// cancelled. There is no connection lifecycle: datagrams sent into a dead link
+// vanish and time out naturally, so the loss ratio reads ~100% during an outage
+// without any fabricated counters. The loop does re-dial periodically (only when
+// idle) so a target hostname that changes IP via DNS is re-resolved, and a dial
+// failure — including a transient DNS outage at startup — is retried rather than
+// killing the target.
 func probeTarget(ctx context.Context, t Target, cfg Config) {
 	cfg.BaseInterval, cfg.BaseTimeout = t.EffectiveTiming(cfg)
 	logger := slog.With("target", t.Name, "address", t.Address)
@@ -134,16 +127,12 @@ func probeTarget(ctx context.Context, t Target, cfg Config) {
 	m.status = cfg.Status
 	state := &probeLoopState{}
 	if cfg.MTUSweep > 0 {
-		// Own socket and counter namespace: MTU probing stays outside the
-		// main loss balance entirely. The sweep goroutine is TRACKED: the
-		// deferred join below keeps probeTarget from returning before the
-		// sweep has wound down, so stop()'s bounded join and the
-		// straggler/shutdown joins cover it too. With the sliced read
-		// arms in readEcho (mtuReadArm) the sweep exits within one arm
-		// (~500ms) of cancellation, so the join cannot stall a reload.
-		// Previously the sweep was fire-and-forget and could outlive its
-		// loop by a full applied RTO — duplicated DF probes and a stale
-		// link_path_mtu_bytes overwrite on a kept-series restart.
+		// Own socket and counter namespace: MTU probing stays outside the main
+		// loss balance. The sweep goroutine is TRACKED — the deferred join below
+		// keeps probeTarget from returning before the sweep has wound down, so
+		// stop()'s bounded join and the straggler/shutdown joins cover it too.
+		// readEcho's sliced read arms (mtuReadArm) bound the sweep's exit to
+		// ~500ms past cancellation, so the join cannot stall a reload.
 		sweepDone := make(chan struct{})
 		go func() {
 			defer close(sweepDone)
@@ -348,20 +337,19 @@ func newEchoLoop(
 //  2. Checks for timeouts among in-flight probes.
 //  3. Sends a new probe with the next sequence number.
 //
-// The reader goroutine reads 24-byte datagrams with a 500 ms read
-// deadline that also serves as a periodic context-cancellation check.
-// On context cancellation the connection is closed via deferred close,
-// which unblocks the reader.
+// The reader goroutine reads datagrams with a 500 ms read deadline that also
+// serves as a periodic context-cancellation check. On context cancellation the
+// connection is closed via deferred close, which unblocks the reader.
 //
-// A nil return means clean context cancellation; in-flight probes are
-// NOT counted as timeouts in that case. Any panic is recovered here so a
-// single target's failure can never kill its probe loop (or the process).
+// A nil return means clean context cancellation; in-flight probes are NOT
+// counted as timeouts in that case. Any panic is recovered here so a single
+// target's failure can never kill its probe loop (or the process).
 //
-// Loss is exact: UDP has no retransmission, so a probe without an echo
-// within the RTO is genuinely lost on the wire.
+// Loss is exact: UDP has no retransmission, so a probe without an echo within
+// the RTO is genuinely lost on the wire.
 func (l *echoLoop) run() (retErr error) {
-	// loopDone stops the cancel-watcher goroutine on normal exit; closing
-	// conn on ctx.Done() unblocks a stalled conn.Write immediately.
+	// loopDone stops the cancel-watcher goroutine on normal exit; closing conn
+	// on ctx.Done() unblocks a stalled conn.Write immediately.
 	go func() {
 		select {
 		case <-l.ctx.Done():
@@ -377,14 +365,13 @@ func (l *echoLoop) run() (retErr error) {
 	// interval + this loop's own work (drain, timeout sweep, frame build,
 	// write), which is material at 1-10ms intervals. `next` is the absolute
 	// deadline of the next probe; the timer waits the remaining time to it.
-	// Starting at now keeps the first probe immediate (the pre-existing
-	// behavior); the schedule takes over from the second tick.
+	// Starting at now keeps the first probe immediate.
 	intervalTimer := time.NewTimer(0)
 	defer intervalTimer.Stop()
 	next := time.Now()
+	interval := l.cfg.BaseInterval
 
 	for {
-		interval := l.cfg.BaseInterval
 		timeout := l.cfg.BaseTimeout
 		if l.cfg.Adaptive {
 			timeout = l.stats.CurrentRTO()
@@ -397,9 +384,6 @@ func (l *echoLoop) run() (retErr error) {
 		// every DF probe there.
 		l.state.rtoNs.Store(int64(timeout))
 
-		// Stop may race a firing timer; when Stop returns false the
-		// channel is drained so Reset starts clean.
-		stopDrain(intervalTimer)
 		delay := time.Until(next)
 		if delay < 0 {
 			// Fell behind (the loop's work exceeded the interval): skip the
@@ -422,25 +406,19 @@ func (l *echoLoop) run() (retErr error) {
 		l.drainResponses()
 		l.sweepTimeouts(time.Now(), timeout)
 
-		// Refresh the /status snapshot once per interval (nil-safe when
-		// no registry is wired). LastEchoAge is -1 until the first echo.
+		// Refresh the /status snapshot once per interval (nil-safe when no
+		// registry is wired). LastEchoAge is -1 until the first echo.
 		emitTargetStatus(l.m, l.state, l.stats, timeout, l.writeFails, len(l.pending))
 
-		// Reconnect to re-resolve DNS once the socket has lived long
-		// enough. Normally the pending set is empty here, but when the
-		// probe interval is shorter than the RTO (interval < RTO) probes
-		// are perpetually in flight and pending never drains, which
-		// would otherwise starve re-resolution forever and strand a
-		// target on a stale IP after a DNS change. In-flight probes can
-		// no longer receive their echo once this socket closes, so they
-		// are counted as timed out to preserve the
-		// sent/rtt/timedout/inflight balance. They deliberately do NOT
-		// count toward link_up misses (consecutiveMisses): they were cut
-		// short by the socket swap, not lost on the wire.
-		reconnectInterval := ReconnectInterval
-		if l.cfg.ReconnectInterval != 0 {
-			reconnectInterval = l.cfg.ReconnectInterval
-		}
+		// Reconnect to re-resolve DNS once the socket has lived long enough.
+		// When interval < RTO probes are perpetually in flight and pending never
+		// drains, which would otherwise starve re-resolution forever and strand a
+		// target on a stale IP. In-flight probes can no longer receive their echo
+		// once this socket closes, so they are counted as timed out to preserve
+		// the balance — but deliberately NOT toward link_up misses
+		// (consecutiveMisses): they were cut short by the socket swap, not lost
+		// on the wire.
+		reconnectInterval := l.cfg.effectiveReconnect()
 		if reconnectInterval != 0 && time.Since(l.started) >= reconnectInterval {
 			// Drain first, like the reader-dead and panic exits: an echo that
 			// already reached respCh answered a probe, and charging it as loss
@@ -454,12 +432,11 @@ func (l *echoLoop) run() (retErr error) {
 	}
 }
 
-// drainResponses consumes every response the reader has already buffered
-// and matches them against pending. It is the single definition of the
-// drain step, shared by the main loop and the two failure exits (reader
-// death, panic restart) so those exits can drain BEFORE flushing the rest
-// as loss — otherwise an echo already sitting in respCh would be charged
-// as packet loss. Non-blocking: it returns once respCh is empty.
+// drainResponses consumes every response the reader has already buffered and
+// matches them against pending. It is the single definition of the drain step,
+// shared by the main loop and the failure exits so those exits can drain BEFORE
+// flushing the rest as loss — otherwise an echo already sitting in respCh would
+// be charged as packet loss. Non-blocking: it returns once respCh is empty.
 func (l *echoLoop) drainResponses() {
 	for {
 		select {
@@ -479,44 +456,35 @@ func (l *echoLoop) drainResponses() {
 			l.m.inflight.Dec()
 
 			if resp.corrupted {
-				// Payload bytes were altered in flight while magic,
-				// seq and timestamp survived: data-path corruption,
-				// not loss. The balance invariant gains a bucket:
-				// sent = rtt + timed_out + corrupted + inflight.
-				// The round trip completed, so the link is up; the
-				// sample stays out of RTT/jitter/RTO statistics.
+				// Payload bytes were altered in flight while magic, seq and
+				// timestamp survived: data-path corruption, not loss. The balance
+				// gains a bucket: sent = rtt + timed_out + corrupted + inflight.
+				// The round trip completed, so the link is up; the sample stays
+				// out of RTT/jitter/RTO statistics.
 				l.m.corrupted.Inc()
-				l.state.consecutiveMisses = 0
-				if l.writeFails < maxConsecutiveWriteFails {
-					l.m.linkUp.Set(1)
-					l.state.linkUp = true
-				}
-				l.state.lastEcho = resp.recvAt
+				l.markEchoReceived(resp.recvAt)
 				continue
 			}
 
 			// RTT basis: the monotonic delta between the two instants (with the
-			// Windows counter pair preferred), never a subtraction of bare
-			// UnixNano values — that stripped the monotonic reading, so a
-			// wall-clock step while a probe was in flight produced a negative
-			// sample: link_rtt_seconds_sum decreased and AdaptiveStats went
-			// negative, collapsing the RTO floor.
+			// Windows counter pair preferred), never a subtraction of bare UnixNano
+			// values — that stripped the monotonic reading, so a wall-clock step
+			// while a probe was in flight produced a negative sample.
 			rttSec, measurable := rttSeconds(st.sentAt, resp.recvAt, st.qpc, resp.recvQPC)
 			if !measurable {
 				// The echo claims to predate its own send (a clock step or a
-				// mismatched clock pair). Publishing the negative delta would
-				// corrupt the histogram sum and the estimator, so publish 0
-				// instead: the probe WAS answered, so charging it as loss
-				// would fabricate wire loss, and skipping the observation
-				// would break the sent = rtt_count + timed_out + inflight
-				// balance (link_rtt_seconds_count is the rtt bucket).
+				// mismatched clock pair). Publishing the negative delta would corrupt
+				// the histogram sum and the estimator, so publish 0 instead: the
+				// probe WAS answered, so charging it as loss would fabricate wire
+				// loss, and skipping the observation would break the balance
+				// (link_rtt_seconds_count is the rtt bucket).
 				rttSec = 0
 			}
 
-			// With a fixed (non-adaptive) timeout, a true RTT above the
-			// timeout makes every probe read as loss — indistinguishable
-			// from a dead link. Warn once so the operator can tell them
-			// apart; adaptive RTO tracks the real RTT instead.
+			// With a fixed (non-adaptive) timeout, a true RTT above the timeout
+			// makes every probe read as loss — indistinguishable from a dead link.
+			// Warn once so the operator can tell them apart; adaptive RTO tracks
+			// the real RTT instead.
 			if !l.cfg.Adaptive && !l.warnedSlowRTT && rttSec > l.cfg.BaseTimeout.Seconds() {
 				l.warnedSlowRTT = true
 				l.logger.Warn("Observed RTT exceeds fixed timeout; such probes all read as loss",
@@ -527,13 +495,12 @@ func (l *echoLoop) drainResponses() {
 			l.m.rtt.Observe(rttSec)
 
 			// Jitter over consecutive RTT samples (RFC 3550 §6.4.1):
-			// J += (|D(i-1,i)| - J)/16. Any gap in sequence numbers
-			// starts the estimate over, keeping post-outage recovery
-			// from spiking the gauge. The comparison uses the
-			// response's own sequence number: the loop's seq is the
-			// last-sent probe, so with multiple probes in flight
-			// (interval < RTO) it would mislabel every response after
-			// the first in a drain as a gap and pin jitter at 0.
+			// J += (|D(i-1,i)| - J)/16. Any gap in sequence numbers starts the
+			// estimate over, keeping post-outage recovery from spiking the gauge.
+			// The comparison uses the response's own sequence number: the loop's seq
+			// is the last-sent probe, so with multiple probes in flight
+			// (interval < RTO) it would mislabel every response after the first in
+			// a drain as a gap and pin jitter at 0.
 			if l.state.havePrev && resp.seq == l.state.prevSeq+1 {
 				l.state.jitter += (math.Abs(rttSec-l.state.prevRTT) - l.state.jitter) / 16
 			} else {
@@ -546,24 +513,28 @@ func (l *echoLoop) drainResponses() {
 				l.stats.Update(rttSec)
 				l.m.srtt.Set(l.stats.SRTT().Seconds())
 			}
-			l.state.consecutiveMisses = 0
-			// Re-arm link_up only while local sends are healthy. An echo
-			// that lands after the write-failure streak reached the
-			// threshold proves the far end was reachable, NOT that this
-			// socket can still send: re-arming unconditionally used to
-			// freeze link_up at 1 forever, because the down transition
-			// below fires once (writeFails keeps growing past the
-			// threshold, so an equality test never matches again) and
-			// the pending set empties, leaving no misses to count.
-			if l.writeFails < maxConsecutiveWriteFails {
-				l.m.linkUp.Set(1)
-				l.state.linkUp = true
-			}
-			l.state.lastEcho = resp.recvAt
+			l.markEchoReceived(resp.recvAt)
 		default:
 			return
 		}
 	}
+}
+
+// markEchoReceived records a matched echo: the probe was answered, so the miss
+// streak resets and the link is re-armed while local sends are healthy.
+//
+// An echo that lands after the write-failure streak reached the threshold proves
+// the far end was reachable, NOT that this socket can still send: re-arming
+// unconditionally would freeze link_up at 1 forever, because the down transition
+// fires once (writeFails keeps growing past the threshold) and the pending set
+// empties, leaving no misses to count.
+func (l *echoLoop) markEchoReceived(recvAt time.Time) {
+	l.state.consecutiveMisses = 0
+	if l.writeFails < maxConsecutiveWriteFails {
+		l.m.linkUp.Set(1)
+		l.state.linkUp = true
+	}
+	l.state.lastEcho = recvAt
 }
 
 func (l *echoLoop) sweepTimeouts(now time.Time, timeout time.Duration) {
@@ -626,51 +597,42 @@ func (l *echoLoop) sendProbe(timeout time.Duration) {
 	// reset the jitter estimate. Consume it only after a successful
 	// write.
 	//
-	// Capture the send time here, NOT the `now` used for the timeout
-	// sweep: that timestamp predates the response drain, so using it as
-	// sentTime would inflate every RTT by the tick's drain/sweep cost.
-	// sentAt carries the monotonic reading (RTT + sweep math); sentNS is
-	// the wire nonce the echo must byte-equal.
+	// Capture the send time here, NOT the `now` used for the timeout sweep: that
+	// timestamp predates the response drain, so using it as sentTime would inflate
+	// every RTT by the tick's drain/sweep cost. sentAt carries the monotonic
+	// reading (RTT + sweep math); sentNS is the wire nonce the echo must
+	// byte-equal.
 	sentAt := time.Now()
 	sendNS := sentAt.UnixNano()
 	sendQPC, _ := qpcNow()
 	seq := l.state.seq + 1
 	ts := uint64(sendNS)
-	// One spelling of the wire layout, shared with the MTU sweep:
-	// see buildProbeFrame.
 	buildProbeFrame(l.buf, seq, ts, l.cfg.Payload, l.mac, l.cfg.HmacCoverage)
 
-	// Send first, then register: registering in-flight only after a
-	// successful write means a failed or panicking write can never
-	// orphan a gauge increment (every pending entry has exactly one
-	// matching inflight unit, so any exit-path flush balances).
-	// The write is deadline-bounded like the MTU sweep's probes (mtu.go):
-	// a UDP write can block when the local send buffer is saturated, and a
-	// wedged write would otherwise hang this loop — and therefore
-	// shutdown/reload — with no way out but SIGKILL.
-	writeDeadline := time.Now().Add(timeout)
-	if cd, ok := l.ctx.Deadline(); ok && cd.Before(writeDeadline) {
-		writeDeadline = cd
-	}
-	_ = l.conn.SetWriteDeadline(writeDeadline)
+	// Send first, then register: registering in-flight only after a successful
+	// write means a failed or panicking write can never orphan a gauge increment
+	// (every pending entry has exactly one matching inflight unit, so any
+	// exit-path flush balances). The write is deadline-bounded like the MTU
+	// sweep's probes: a UDP write can block when the local send buffer is
+	// saturated, and a wedged write would otherwise hang this loop — and
+	// therefore shutdown/reload — with no way out but SIGKILL.
+	_ = l.conn.SetWriteDeadline(clampDeadline(l.ctx, sentAt, timeout))
 	if _, err := l.conn.Write(l.buf); err != nil {
 		l.writeFails++
 		l.m.sendErr.Inc()
 		if l.writeFails >= maxConsecutiveWriteFails {
 			if !l.warnedWriteDown {
-				// Sustained local write failures mean nothing is being
-				// probed while consecutiveMisses stays frozen — the worst
-				// failure mode is link_up stuck at 1. Escalate once at
-				// Error (Debug is invisible at default verbosity) and
-				// reflect reality in the gauge.
+				// Sustained local write failures mean nothing is being probed while
+				// consecutiveMisses stays frozen — the worst failure mode is link_up
+				// stuck at 1. Escalate once at Error (Debug is invisible at default
+				// verbosity) and reflect reality in the gauge.
 				l.warnedWriteDown = true
 				l.logger.Error("Persistent UDP write failures; marking link down",
 					"consecutive_failures", l.writeFails, "err", err)
 			}
-			// Idempotent on purpose: unlike the old `==` transition this
-			// re-asserts reality on every failing tick, so an echo drained
-			// by an earlier stage of this same iteration can never leave
-			// the gauge green while no probe can leave the host.
+			// Idempotent on purpose: re-asserts reality on every failing tick, so
+			// an echo drained by an earlier stage of this same iteration can never
+			// leave the gauge green while no probe can leave the host.
 			wasUp := l.state.linkUp
 			l.m.linkUp.Set(0)
 			l.state.linkUp = false
@@ -692,10 +654,10 @@ func (l *echoLoop) sendProbe(timeout time.Duration) {
 	l.m.sent.Inc()
 }
 
-// flushPending abandons every in-flight probe as a loss: they can never
-// match on this socket, so counting them as timed out keeps the
-// sent = rtt + timed_out + inflight balance intact across a re-dial.
-// Shared by the reconnect, dead-reader, and panic recovery exits.
+// flushPending abandons every in-flight probe as a loss: they can never match on
+// this socket, so counting them as timed out keeps the
+// sent = rtt + timed_out + inflight balance intact across a re-dial. Shared by
+// the reconnect, dead-reader, and panic recovery exits.
 func (l *echoLoop) flushPending() {
 	if n := len(l.pending); n > 0 {
 		l.m.timedOut.Add(float64(n))
@@ -705,27 +667,26 @@ func (l *echoLoop) flushPending() {
 }
 
 func (l *echoLoop) handleReaderDead(timeout time.Duration) error {
-	// The reader was the only path that could resolve a probe; with
-	// it gone, every in-flight probe is a guaranteed loss and every
-	// later send would go unanswered until the next reconnect.
+	// The reader was the only path that could resolve a probe; with it gone,
+	// every in-flight probe is a guaranteed loss and every later send would go
+	// unanswered until the next reconnect.
 	if l.ctx.Err() != nil {
 		return nil // reader torn down by shutdown
 	}
-	// The counter is incremented here; probeTarget owns the log and the
-	// bounded re-dial pause (a persistent reader failure must not spin).
+	// The counter is incremented here; probeTarget owns the log and the bounded
+	// re-dial pause (a persistent reader failure must not spin).
 	l.m.internalReaderDead.Inc()
-	// Drain echoes the reader delivered before it died: they WERE
-	// received, so the flush below must not charge them as loss (or as
-	// link-up misses). Deliberately before the miss count.
+	// Drain echoes the reader delivered before it died: they WERE received, so
+	// the flush below must not charge them as loss (or as link-up misses).
+	// Deliberately before the miss count.
 	l.drainResponses()
-	// A reader death is a real measurement failure: the abandoned probes
-	// got no echo and can never match on this socket. Count them toward
-	// the link-up miss threshold (at least one, even with nothing in
-	// flight) so a PERSISTENT read-side failure cannot leave link_up
-	// frozen at 1 across re-dial cycles, while a single transient blip
-	// costs one miss and does not flap a healthy link. Deliberately
-	// unlike the reconnect flush, whose probes were cut short by a
-	// planned socket swap rather than lost.
+	// A reader death is a real measurement failure: the abandoned probes got no
+	// echo and can never match on this socket. Count them toward the link-up miss
+	// threshold (at least one, even with nothing in flight) so a PERSISTENT
+	// read-side failure cannot leave link_up frozen at 1 across re-dial cycles,
+	// while a single transient blip costs one miss and does not flap a healthy
+	// link. Deliberately unlike the reconnect flush, whose probes were cut short
+	// by a planned socket swap rather than lost.
 	if n := len(l.pending); n > 0 {
 		l.state.consecutiveMisses += n
 	} else {
@@ -736,50 +697,48 @@ func (l *echoLoop) handleReaderDead(timeout time.Duration) error {
 		l.state.linkUp = false
 	}
 	l.flushPending()
-	// The socket that just lost its reader can no longer deliver
-	// echoes: zero socketStart so the re-emit below — the snapshot
-	// /readyz is built on — reports socket_age_seconds=0 for the whole
-	// bounded re-dial pause instead of a stale age from a dead socket.
+	// The socket that just lost its reader can no longer deliver echoes: zero
+	// socketStart so the re-emit below — the snapshot /readyz is built on —
+	// reports socket_age_seconds=0 for the whole bounded re-dial pause instead of
+	// a stale age from a dead socket.
 	l.state.socketStart = time.Time{}
-	// Re-emit the snapshot so /status reflects the dropped link_up
-	// immediately rather than up to a full interval later.
+	// Re-emit the snapshot so /status reflects the dropped link_up immediately
+	// rather than up to a full interval later.
 	emitTargetStatus(l.m, l.state, l.stats, timeout, l.writeFails, len(l.pending))
 	return errReaderDead
 }
 
 func (l *echoLoop) cleanup(retErr *error) {
-	// Close the socket, stop the cancel watcher, and signal `done` FIRST,
-	// then give the reader one bounded join before any accounting: the
-	// reader can be parked in its send-select (when respCh is full) or
-	// mid-parse of an already-read datagram, and closing `done` here
-	// (instead of an outer LIFO defer) unblocks it BEFORE <-readerDone
-	// and BEFORE drainResponses() runs.
+	// Close the socket, stop the cancel watcher, and signal `done` FIRST, then
+	// give the reader one bounded join before any accounting: the reader can be
+	// parked in its send-select (when respCh is full) or mid-parse of an
+	// already-read datagram, and closing `done` here (instead of an outer LIFO
+	// defer) unblocks it BEFORE <-readerDone and BEFORE drainResponses() runs.
 	close(l.loopDone)
 	close(l.done)
 	_ = l.conn.Close()
 	select {
 	case <-l.readerDone:
-	case <-time.After(mtuReadArm):
+	case <-time.After(readerReadArm):
 	}
-	// On panic: drain buffered echoes first, then flush remaining in-flight probes
-	// as timedOut and clear pending so the non-shutdown tail below does not double-count.
+	// On panic: drain buffered echoes first, then flush the remaining in-flight
+	// probes as timed out so the non-shutdown tail below does not double-count.
 	if r := recover(); r != nil {
 		l.logger.Error("Panic in echo loop; continuing", "panic", r)
 		*retErr = fmt.Errorf("panic in echo loop: %v", r)
 		l.drainResponses()
 		l.flushPending()
 	}
-	// On process shutdown, only decrement inflight (all series stop exporting).
-	// On target restart/reload, drain delivered echoes and count remaining probes
-	// as timed out so the sent = rtt + timed_out + inflight balance stays intact.
 	if !runClientShuttingDown(l.ctx) {
+		// Target restart/reload: drain delivered echoes and count the rest as
+		// timed out so the sent = rtt + timed_out + inflight balance stays intact.
 		l.drainResponses()
-		if n := len(l.pending); n > 0 {
-			l.m.timedOut.Add(float64(n))
-		}
+		l.flushPending()
+		return
 	}
-	inflight := l.m.inflight
-	if n := float64(len(l.pending)); n > 0 {
-		inflight.Sub(n)
+	// Process shutdown: only decrement inflight, since every series stops
+	// exporting.
+	if n := len(l.pending); n > 0 {
+		l.m.inflight.Sub(float64(n))
 	}
 }
