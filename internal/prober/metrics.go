@@ -1,13 +1,7 @@
 package prober
 
 import (
-	"crypto/sha256"
-	"crypto/subtle"
-	"log/slog"
-	"net/http"
 	"sync"
-	"sync/atomic"
-	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 )
@@ -67,16 +61,13 @@ var (
 		Name: "link_probes_inflight",
 		Help: "Current number of probes sent but waiting for a response or timeout. Grows during stalls.",
 	}, []string{"source", "target", "address"})
-	// RTTSeconds is a classic histogram with explicit buckets plus
-	// native histogram support (client-side observation of the same
-	// series with finer native buckets). Quantiles and means are
-	// derived in PromQL via rate()/histogram_quantile() so any time
-	// window can be queried.
+	// RTTSeconds is a classic histogram with explicit buckets.
+	// Quantiles and means are derived in PromQL via
+	// rate()/histogram_quantile() so any time window can be queried.
 	RTTSeconds = prometheus.NewHistogramVec(prometheus.HistogramOpts{
-		Name:                        "link_rtt_seconds",
-		Help:                        "Round-trip time in seconds. Samples beyond the largest finite bucket (3s) are those that outlived the 3s RTO cap: a link whose applied RTO exceeds 3s (SRTT above 1.5s), a fixed -timeout above 3s, or simply an echo that missed its RTO by up to one probe interval (the deadline is the first tick after it expires).",
-		Buckets:                     RTTBuckets,
-		NativeHistogramBucketFactor: 1.1,
+		Name:    "link_rtt_seconds",
+		Help:    "Round-trip time in seconds. Samples beyond the largest finite bucket (3s) are those that outlived the 3s RTO cap: a link whose applied RTO exceeds 3s (SRTT above 1.5s), a fixed -timeout above 3s, or simply an echo that missed its RTO by up to one probe interval (the deadline is the first tick after it expires).",
+		Buckets: RTTBuckets,
 	}, []string{"source", "target", "address"})
 	// JitterSeconds is the smoothed RTT jitter (RFC 3550 §6.4.1:
 	// J += (|D(i-1,i)| - J)/16) computed from consecutive probe RTT
@@ -159,36 +150,4 @@ func SeedMetrics(source string, targets []Target) {
 		// to edit whenever a client metric is added.
 		_ = newTargetMetrics(source, t)
 	}
-}
-
-// MetricsAuth returns an HTTP handler that wraps next with HTTP Basic
-// Authentication. If user is empty, authentication is disabled.
-func MetricsAuth(user, pass string, next http.Handler) http.Handler {
-	if user == "" {
-		return next
-	}
-	// Hash the reference credentials once at handler creation; the
-	// request-path hashes are computed per request.
-	uhRef, phRef := sha256.Sum256([]byte(user)), sha256.Sum256([]byte(pass))
-	// lastAuthLog throttles the failure warning to once per minute: an
-	// unauthenticated scanner must not be able to flood the log. The
-	// counter still records every failure.
-	var lastAuthLog atomic.Int64
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		u, p, ok := r.BasicAuth()
-		// Hash before comparing: ConstantTimeCompare returns immediately on
-		// length mismatch, which would otherwise leak credential length.
-		uh, ph := sha256.Sum256([]byte(u)), sha256.Sum256([]byte(p))
-		if !ok || subtle.ConstantTimeCompare(uh[:], uhRef[:]) != 1 || subtle.ConstantTimeCompare(ph[:], phRef[:]) != 1 {
-			MetricsAuthFailures.Inc()
-			now := time.Now().UnixNano()
-			if last := lastAuthLog.Load(); now-last >= int64(time.Minute) && lastAuthLog.CompareAndSwap(last, now) {
-				slog.Warn("metrics auth failed (further failures logged at most once per minute)", "remote", r.RemoteAddr)
-			}
-			w.Header().Set("WWW-Authenticate", `Basic realm="metrics"`)
-			http.Error(w, "Unauthorized", http.StatusUnauthorized)
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
 }
