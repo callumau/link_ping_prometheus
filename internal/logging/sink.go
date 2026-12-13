@@ -9,19 +9,15 @@ import (
 	"time"
 )
 
-// EventlogSink is the OS lifecycle-event logger the program and the
-// sink watcher write to: the Windows event log under the service
-// (svc/eventlog), nil elsewhere, where the fallthrough is stderr.
+// EventlogSink is the OS lifecycle-event logger: the Windows event log under the
+// service, nil elsewhere (stderr is the fallthrough).
 type EventlogSink interface {
 	Info(msg string)
 	Error(msg string)
 }
 
-// CountedWriter wraps the log sink and records whether any write has
-// failed since the last check. Runtime log-sink failures (disk full, log
-// directory removed or ACL'd away) are otherwise completely invisible:
-// slog's handler discards write errors, the file stops growing, and —
-// under the service, where stdout is dead — nothing anywhere records why.
+// CountedWriter wraps the log sink and records write failures since the last
+// check: slog discards write errors, so a dead sink is otherwise invisible.
 type CountedWriter struct {
 	mu    sync.Mutex
 	w     io.Writer
@@ -56,16 +52,12 @@ func (c *CountedWriter) DrainFailures() int {
 	return n
 }
 
-// SinkCheckInterval is how often the sink watcher looks for log write
-// failures. Long enough to stay noise-free; short enough that a fleet
-// operator loses at most this window of context when the sink dies.
+// SinkCheckInterval is how often the sink watcher checks for write failures.
 const SinkCheckInterval = 30 * time.Second
 
-// WatchSink reports accumulated sink write failures on every tick,
-// best-effort: to the service event log when one is available (the only
-// channel that survives a dead log file under the SCM), to stderr
-// otherwise (live console). slog itself cannot be the channel — it writes
-// to the very sink that just failed.
+// WatchSink reports accumulated sink write failures every tick: to the event log
+// when available (the only channel that survives a dead log file), else stderr.
+// slog cannot report it — it writes to the failed sink.
 func WatchSink(ctx context.Context, sysLog EventlogSink, sink *CountedWriter, every time.Duration) {
 	if sink == nil || every <= 0 {
 		return
@@ -91,10 +83,8 @@ func WatchSink(ctx context.Context, sysLog EventlogSink, sink *CountedWriter, ev
 	}()
 }
 
-// OpenSink opens the configured log file with the verified provenance chain,
-// rotating it once it exceeds maxMB. With maxMB == 0 rotation is off and the
-// file is opened plainly. The returned writer must be closed by the caller;
-// repaired reports whether an existing file's permissions were tightened.
+// OpenSink opens the log file with the verified provenance chain, rotating past
+// maxMB (0 disables). repaired reports tightened permissions.
 func OpenSink(path string, maxMB, maxBackups, maxAgeDays int) (io.WriteCloser, bool, error) {
 	if maxMB > 0 {
 		r, repaired, err := NewRotatorChecked(path, maxMB, maxBackups, maxAgeDays)

@@ -7,16 +7,12 @@ import (
 	"os"
 )
 
-// restrictLogDACL is the Windows-only part of OpenFile (see
-// acl_windows.go). On unix, log confidentiality is enforced by the POSIX
-// perm bits OpenFile repairs; the hook is a no-op there. OpenFile
-// gates the call on runtime.GOOS, but the symbol must exist on every
-// platform that compiles package logging.
+// restrictLogDACL is the Windows-only part of OpenFile; on unix the POSIX perm
+// bits OpenFile repairs are the enforcement. Defined here so logging compiles
+// everywhere.
 func restrictLogDACL(_ *os.File) (changed bool, err error) {
 	return false, nil
 }
 
-// StartDACLRecheck is the Windows-only periodic DACL re-apply (see
-// acl_windows.go); a no-op on unix, where POSIX perm bits never
-// regress on rotation.
+// StartDACLRecheck is the Windows-only periodic DACL re-apply; a no-op on unix.
 func StartDACLRecheck(_ context.Context, _ string) {}

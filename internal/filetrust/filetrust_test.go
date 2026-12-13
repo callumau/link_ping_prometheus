@@ -55,6 +55,28 @@ func TestReadFileWithRefusesSymlinkAndDirectory(t *testing.T) {
 	}
 }
 
+// TestReadFileWithUnboundedLimitReadsWholeFile pins the maxBytes <= 0 contract
+// that VerifyExistingRegular documents ("If maxBytes > 0, files larger than
+// maxBytes are refused"). ReadFileWith applied the limit unconditionally, and
+// io.LimitReader with n = 0+1 caps the read at ONE byte, so an unbounded caller
+// got a single byte back and then tripped the grown-past-its-limit check —
+// every such read failed.
+func TestReadFileWithUnboundedLimitReadsWholeFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "targets.json")
+	content := []byte(`[{"name":"edge","address":"10.0.0.1:9999"}]`)
+	if err := os.WriteFile(path, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	data, _, err := ReadFileWith(path, 0, TrustOptions{})
+	if err != nil {
+		t.Fatalf("ReadFileWith(path, 0, ...) must read the whole file, got %v", err)
+	}
+	if string(data) != string(content) {
+		t.Fatalf("ReadFileWith(path, 0, ...) returned %d of %d bytes: %q", len(data), len(content), data)
+	}
+}
+
 func TestReadFileWithBoundsSize(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "big.json")

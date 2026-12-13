@@ -379,10 +379,10 @@ func BenchmarkBuildAndParseProbeFrame(b *testing.B) {
 
 // BenchmarkRateLimiter measures the two limiter operations every datagram
 // pays — chargeGlobal before validation, chargeIP after authentication — in
-// steady state: one mutex acquisition each plus a map update on a live
-// window. now is held fixed so the one-second window never rolls (the reset
-// is the once-per-second outlier, not the per-packet cost) and the caps are
-// raised so neither call takes its reject branch.
+// steady state: a map update each on a live window. now is held fixed so the
+// one-second window never rolls (the reset is the once-per-second outlier, not
+// the per-packet cost) and the caps are raised so neither call takes its reject
+// branch.
 func BenchmarkRateLimiter(b *testing.B) {
 	oldGlobal, oldIP := MaxPktsGlobal, MaxPktsPerIP
 	MaxPktsGlobal, MaxPktsPerIP = benchHighCap, benchHighCap
@@ -391,7 +391,7 @@ func BenchmarkRateLimiter(b *testing.B) {
 	now := time.Now()
 	b.ReportAllocs()
 	for b.Loop() {
-		if rl.chargeGlobal(now) != "" || rl.chargeIP(now, benchClientAddr) != "" {
+		if !rl.chargeGlobal(now) || !rl.chargeIP(now, benchClientAddr) {
 			b.Fatal("rate limiter rejected a packet below its cap")
 		}
 	}

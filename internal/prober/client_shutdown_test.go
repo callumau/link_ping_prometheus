@@ -115,7 +115,7 @@ func TestRunEchoLoop_WriteUnblocksOnCancel(t *testing.T) {
 
 // TestRunEchoLoop_CloseDoneBeforeReaderJoin verifies that on a non-shutdown
 // exit (e.g., panic) with a full respCh, done is closed BEFORE <-readerDone so
-// the reader exits immediately instead of stalling the full mtuReadArm (500ms).
+// the reader exits immediately instead of stalling the full readerReadArm (500ms).
 func TestRunEchoLoop_CloseDoneBeforeReaderJoin(t *testing.T) {
 	InitMetrics()
 	ctx, cancel := context.WithCancel(context.Background())

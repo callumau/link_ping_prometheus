@@ -9,17 +9,10 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// rttClock provides the high-resolution source the RTT computation uses
-// on Windows. Go's time.Now() on Windows derives from the interrupt time
-// (observed on windows-latest: two successive calls inside one scheduler
-// tick return IDENTICAL UnixNano values), so a sub-quantum link's RTT
-// computes as 0 ns exactly - SRTT sticks to 0, RTO sits at its floor,
-// and reported RTT/jitter for fast links are quantization noise. The
-// kernel's QueryPerformanceCounter has ~100ns granularity, is
-// monotonic, and is the canonical Windows measurement clock; both
-// readings (worst case) still cost far less than the send path's other
-// work. x/sys/windows does not bind these two syscalls, so the lazy
-// system-dll pattern binds them directly.
+// rttClock provides the high-resolution RTT source on Windows: time.Now() there
+// derives from interrupt time, so two calls in one scheduler tick are identical
+// and a sub-quantum RTT measures as exactly 0. QueryPerformanceCounter has ~100ns
+// granularity and is bound lazily here because x/sys/windows omits these calls.
 type rttClock struct {
 	once sync.Once
 	freq float64
@@ -33,8 +26,8 @@ var (
 
 var qpc rttClock
 
-// qpcNow returns (counter, true) when the high-resolution clock is
-// available, else (0, false); callers fall back to the wall clock.
+// qpcNow returns (counter, true) when available; callers fall back to the wall
+// clock.
 func qpcNow() (uint64, bool) {
 	qpc.once.Do(func() {
 		var f int64
@@ -55,8 +48,7 @@ func qpcNow() (uint64, bool) {
 	return uint64(v), true
 }
 
-// qpcSeconds converts a counter delta to seconds using the cached
-// frequency (both values originate from qpcNow()).
+// qpcSeconds converts a counter delta to seconds; freq is cached by qpcNow.
 func qpcSeconds(delta uint64) float64 {
 	return float64(delta) / qpc.freq
 }

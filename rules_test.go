@@ -41,7 +41,7 @@ func TestREADME_FlagsTableAndBucketsMatchCode(t *testing.T) {
 			return
 		}
 		if !documented["-"+f.Name] {
-			t.Errorf("flag -%s is registered in main.go but has no row in the README flags table", f.Name)
+			t.Errorf("flag -%s is registered in internal/config/flags.go but has no row in the README flags table", f.Name)
 		}
 	})
 

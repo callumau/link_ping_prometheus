@@ -109,6 +109,35 @@ func statusHasName(reg *StatusRegistry, name string) bool {
 	return slices.ContainsFunc(reg.Snapshot(), func(s TargetStatus) bool { return s.Name == name })
 }
 
+// TestDrainLive_BudgetExpiryDoesNotDeadlockStragglers pins that shutdown
+// still finishes when loops never join. drainLive joins the LIVE loops and
+// then the STRAGGLERS under one shared budget: once that budget is spent on
+// the live pass, the straggler pass must observe an already-expired deadline
+// and return immediately. A per-pass timer modelled by a plain channel
+// receive gets there, but a single `select` on an ALREADY-FIRED timer with a
+// second `select` on the same channel blocks forever — one timer event, two
+// receives — so SIGTERM/Stop hung with a wedged probe loop.
+func TestDrainLive_BudgetExpiryDoesNotDeadlockStragglers(t *testing.T) {
+	oldTimeout := stragglerStopTimeout
+	stragglerStopTimeout = 50 * time.Millisecond
+	defer func() { stragglerStopTimeout = oldTimeout }()
+
+	s := newSupervisor(context.Background(), Config{})
+	s.live["stuck-live"] = runningTarget{done: make(chan struct{})}
+	s.stragglers["stuck-straggler"] = runningTarget{done: make(chan struct{})}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.drainLive()
+	}()
+	select {
+	case <-done:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("drainLive did not return after the join budget expired (shutdown deadlock)")
+	}
+}
+
 // TestRunClient_StragglerStillWantedIsRestarted: a CHANGED target whose old
 // loop misses the join bound must get its replacement loop as soon as the old
 // one exits. The name is skipped while the straggler flag is set, so without

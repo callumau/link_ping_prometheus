@@ -4,6 +4,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -84,11 +85,9 @@ func Register(fs *flag.FlagSet) *Flags {
 // Default registers all CLI flags on flag.CommandLine on package import.
 var Default = Register(flag.CommandLine)
 
-// setFlagNames reports the flags the operator actually set (flag.Visit reports
-// only those, so a default value never triggers an "ignored" warning). A var
-// because the process-wide FlagSet's "was set" bookkeeping cannot be undone: a
-// test that called flag.Set to exercise the warning would leak into every later
-// test in the binary.
+// setFlagNames reports the flags the operator actually set, so a default never
+// triggers an "ignored" warning. A var because flag.Visit's bookkeeping cannot
+// be undone, so a test that set a flag would leak into every later test.
 var setFlagNames = func() []string {
 	var names []string
 	flag.Visit(func(f *flag.Flag) { names = append(names, f.Name) })
@@ -104,53 +103,24 @@ func SetFlagNamesForTest(fn func() []string) (restore func()) {
 }
 
 // SnapshotFlagsForTest saves all Default flag values and returns a function
-// that restores them.
+// that restores them without mutating flag.CommandLine's visited set.
 func SnapshotFlagsForTest() func() {
-	d := Default
-	old := struct {
-		mode, listen, allow, target, targets, metrics, svc, logFile, source string
-		user, pass, cert, key, echoSecret, echoSecretOld, hmacCoverage    string
-		allowFromTargets, jsonLogs, adaptive, allowInsecure, gzip         bool
-		logMaxSize, logMaxBackups, logMaxAge, dscp, payload               int
-		baseInterval, baseTimeout, reconnect, reload, mtuSweep, scavenge  time.Duration
-	}{
-		mode: *d.Mode, listen: *d.Listen, allow: *d.Allow,
-		target: *d.Target, targets: *d.Targets, metrics: *d.Metrics,
-		svc: *d.Svc, logFile: *d.LogFile, source: *d.Source,
-		user: *d.MetricsBasicAuthUser, pass: *d.MetricsBasicAuthPass,
-		cert: *d.MetricsTLSCert, key: *d.MetricsTLSKey,
-		echoSecret: *d.EchoSecret, echoSecretOld: *d.EchoSecretOld,
-		hmacCoverage:     *d.HMACCoverage,
-		allowFromTargets: *d.AllowFromTargets, jsonLogs: *d.JSONLogs,
-		adaptive: *d.Adaptive, allowInsecure: *d.MetricsAllowInsecure, gzip: *d.MetricsGzip,
-		logMaxSize: *d.LogMaxSize, logMaxBackups: *d.LogMaxBackups, logMaxAge: *d.LogMaxAge,
-		dscp: *d.DSCP, payload: *d.Payload,
-		baseInterval: *d.BaseInterval, baseTimeout: *d.BaseTimeout,
-		reconnect: *d.ReconnectInterval, reload: *d.TargetsReload,
-		mtuSweep: *d.MTUSweep, scavenge: *d.MemScavenge,
-	}
+	saved := make(map[*flag.Flag]string)
+	flag.CommandLine.VisitAll(func(f *flag.Flag) {
+		if strings.HasPrefix(f.Name, "test.") {
+			return
+		}
+		saved[f] = f.Value.String()
+	})
 	return func() {
-		*d.Mode, *d.Listen, *d.Allow = old.mode, old.listen, old.allow
-		*d.Target, *d.Targets, *d.Metrics = old.target, old.targets, old.metrics
-		*d.Svc, *d.LogFile, *d.Source = old.svc, old.logFile, old.source
-		*d.MetricsBasicAuthUser, *d.MetricsBasicAuthPass = old.user, old.pass
-		*d.MetricsTLSCert, *d.MetricsTLSKey = old.cert, old.key
-		*d.EchoSecret, *d.EchoSecretOld = old.echoSecret, old.echoSecretOld
-		*d.HMACCoverage = old.hmacCoverage
-		*d.AllowFromTargets, *d.JSONLogs = old.allowFromTargets, old.jsonLogs
-		*d.Adaptive, *d.MetricsAllowInsecure, *d.MetricsGzip = old.adaptive, old.allowInsecure, old.gzip
-		*d.LogMaxSize, *d.LogMaxBackups, *d.LogMaxAge = old.logMaxSize, old.logMaxBackups, old.logMaxAge
-		*d.DSCP, *d.Payload = old.dscp, old.payload
-		*d.BaseInterval, *d.BaseTimeout = old.baseInterval, old.baseTimeout
-		*d.ReconnectInterval, *d.TargetsReload = old.reconnect, old.reload
-		*d.MTUSweep, *d.MemScavenge = old.mtuSweep, old.scavenge
+		for f, v := range saved {
+			_ = f.Value.Set(v)
+		}
 	}
 }
 
-// FlagWasSet reports whether the named flag was explicitly set on the
-// command line (or via flag.Set). Use it instead of comparing a value against
-// flag.Lookup(name).DefValue: a value comparison cannot distinguish "not set"
-// from "explicitly set to the default".
+// FlagWasSet reports whether the named flag was explicitly set. A value
+// comparison cannot distinguish "not set" from "set to the default".
 func FlagWasSet(name string) bool {
 	for _, n := range setFlagNames() {
 		if n == name {
@@ -160,11 +130,8 @@ func FlagWasSet(name string) bool {
 	return false
 }
 
-// ValidateLogRotationFlags rejects rotation flags without -log-file. Under
-// the SCM stdout is discarded, so a service installed with a rotation flag
-// but no -log-file would rotate nothing and have no log at all; that is a
-// startup error, not a warning. Explicitly passing a default value counts as
-// "set": the operator asked for a rotation policy, not the default one.
+// ValidateLogRotationFlags rejects rotation flags without -log-file: under the
+// SCM that would rotate nothing and log nothing, so it is a startup error.
 func ValidateLogRotationFlags() error {
 	if *Default.LogFile != "" {
 		return nil
@@ -175,22 +142,15 @@ func ValidateLogRotationFlags() error {
 	return nil
 }
 
-// MinScavengeInterval is the smallest accepted -mem-scavenge interval. Every
-// tick is a stop-the-world runtime.ReadMemStats plus, above the releasable
-// threshold, a debug.FreeOSMemory, in a process whose whole job is measuring
-// RTT — a 1ms interval turns the latency it exports into GC pauses. Rejected at
-// the flag boundary rather than clamped inside startHeapScavenger, so the
-// scavenger loop stays a pure primitive its own test drives directly.
+// MinScavengeInterval is the smallest accepted -mem-scavenge interval: each tick
+// is a stop-the-world ReadMemStats (plus FreeOSMemory above the threshold) in a
+// process whose job is measuring RTT. Enforced at the flag boundary.
 const MinScavengeInterval = 100 * time.Millisecond
 
-// ValidateScavengeInterval enforces the -mem-scavenge floor (see
-// MinScavengeInterval). 0 keeps meaning "disabled"; only a nonzero interval
-// below the floor is refused.
+// ValidateScavengeInterval enforces the -mem-scavenge floor; 0 means disabled.
 func ValidateScavengeInterval(every time.Duration) error {
 	if every < 0 {
-		// Only 0 means "disabled" in the flag documentation; a negative
-		// interval used to be silently accepted and disabled the scavenger,
-		// so a typo read as a working configuration.
+		// Only 0 means disabled: a negative value would silently disable it.
 		return fmt.Errorf("-mem-scavenge %v is negative: use 0 to disable or an interval >= %v", every, MinScavengeInterval)
 	}
 	if every == 0 || every >= MinScavengeInterval {
