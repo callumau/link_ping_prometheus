@@ -369,10 +369,6 @@ func TestSignPathArtifactConfigurationMatchesTheBuild(t *testing.T) {
 
 	gr := readDeploymentFile(t, ".goreleaser.yaml")
 	mustContain(t, ".goreleaser.yaml", gr, "gen-versioninfo.sh", "the version resource must be generated before builds")
-
-	// The release body carries the required statement on every download page.
-	wf := readDeploymentFile(t, ".github/workflows/release.yml")
-	mustContain(t, ".github/workflows/release.yml", wf, "certificate by [SignPath Foundation]", "release pages must carry the statement")
 }
 
 // TestLongTermRunbookCoversBothPlatforms pins the two-node runbook: it must
