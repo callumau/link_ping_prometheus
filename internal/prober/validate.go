@@ -33,6 +33,26 @@ func ValidateTarget(address string) error {
 	return nil
 }
 
+// ValidateTargetForProtocol validates an address for a specific probe protocol.
+// UDP uses ValidateTarget's host:port syntax; ICMP targets are hosts or IP
+// literals without a port.
+func ValidateTargetForProtocol(address string, proto Protocol) error {
+	switch proto {
+	case "", ProtocolUDP:
+		return ValidateTarget(address)
+	case ProtocolICMP:
+		if address == "" {
+			return errors.New("target address is empty")
+		}
+		if !isValidHost(address) {
+			return fmt.Errorf("invalid ICMP target address %q: ICMP targets must be a host or IP without a port", address)
+		}
+		return nil
+	default:
+		return fmt.Errorf("unsupported protocol %q", proto)
+	}
+}
+
 // ValidateTargetName checks that name is a usable {target} label value: 1-63
 // chars of [a-zA-Z0-9_-].
 func ValidateTargetName(name string) error {

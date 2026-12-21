@@ -67,7 +67,7 @@ func runMTUSweep(ctx context.Context, t Target, cfg Config, m targetMetrics, sta
 		conn := swConn
 		connMu.Unlock()
 		if conn == nil {
-			c, err := dialUDP(ctx, "udp", t.Address)
+			c, err := dialUDP(ctx, "udp", t.effectiveDialAddress())
 			if err != nil {
 				// Transient dial failure: the main loop governs link_up.
 				timer.Reset(cfg.MTUSweep)

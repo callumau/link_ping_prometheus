@@ -57,6 +57,10 @@ type Config struct {
 	// Source is the topology label on every series (site name).
 	Source  string
 	Targets []Target
+	// AllowEmptyTargets permits an empty target set (used when a caller probes
+	// targets through another mechanism); timing and other fields are still
+	// validated.
+	AllowEmptyTargets bool
 	// SkipSelf makes the reload path drop the target named Source, as load did.
 	SkipSelf     bool
 	Adaptive     bool
@@ -151,7 +155,7 @@ func validateDurationBounds(label string, d time.Duration, allowZero bool) error
 
 // Validate checks the config: targets, durations, DSCP, payload, coverage.
 func (c Config) Validate() error {
-	if len(c.Targets) == 0 {
+	if len(c.Targets) == 0 && !c.AllowEmptyTargets {
 		return errors.New("no targets specified")
 	}
 	if err := validateDurationBounds("probe interval (-interval)", c.BaseInterval, false); err != nil {
@@ -191,7 +195,10 @@ func (c Config) Validate() error {
 func validateTargets(targets []Target) error {
 	seen := make(map[string]struct{}, len(targets))
 	for _, t := range targets {
-		if err := ValidateTarget(t.Address); err != nil {
+		if _, err := ParseProtocol(string(t.Protocol)); err != nil {
+			return fmt.Errorf("target %q: %w", t.Name, err)
+		}
+		if err := ValidateTargetForProtocol(t.Address, t.EffectiveProtocol()); err != nil {
 			return fmt.Errorf("target %q: %w", t.Name, err)
 		}
 		if err := ValidateTargetName(t.Name); err != nil {

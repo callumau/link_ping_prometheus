@@ -86,7 +86,7 @@ link_ping_prometheus -mode=<mode> [flags]
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `-mode` | `server` | Operation mode: `server`, `client` or `both` |
+| `-mode` | `server` | Operation mode: `server`, `client`, `both` or `probe` |
 | `-listen` | `:4000` | Server: UDP listen address |
 | `-allow` | `""` | Server: fail-closed client IP allowlist — IPs or CIDRs like `203.0.113.0/24`; max 256 |
 | `-allow-from-targets` | `false` | Server: derive the allowlist from `-targets`, skipping the target named by `-source` |
@@ -118,6 +118,12 @@ link_ping_prometheus -mode=<mode> [flags]
 | `-echo-secret` | `""` | HMAC probe secret (env `LINK_PING_ECHO_SECRET`); set on both ends; frame grows to 32 bytes |
 | `-echo-secret-old` | `""` | Server: previous HMAC secret accepted during a rotation (env `LINK_PING_ECHO_SECRET_OLD`); error without `-echo-secret` |
 | `-hmac-coverage` | `full-frame` | Client: bytes the HMAC tag covers — `full-frame` (header + `-payload`) or `header` (v0.7) |
+| `-probe-endpoint` | `false` | Enable the on-demand `/probe?target=...&protocol=icmp` or `udp` endpoint with idle TTL eviction (auto-enabled in `-mode=probe`; loopback `-metrics` bind required by default) |
+| `-probe-idle-ttl` | `5m` | How long an on-demand `/probe` target keeps probing after its last scrape before stopping |
+| `-probe-max-targets` | `256` | Maximum concurrent on-demand `/probe` targets |
+| `-probe-allow` | `""` | Optional comma-separated IP/CIDR allowlist restricting destinations `/probe` may target |
+| `-probe-allow-remote` | `false` | Allow `/probe` when `-metrics` is bound to a non-loopback address (requires `-metrics-user`/`-metrics-pass` and TLS) |
+| `-probe-warmup` | `1s` | Max time the first `/probe` scrape of a new target waits for an initial echo before responding (`0` disables) |
 
 More detail:
 
@@ -240,6 +246,7 @@ shortest outage you want to read as 100% loss.
 | `link_server_probes_dropped_total` | Counter | Probes dropped by the server, by `reason` (see Notes) |
 | `link_server_clock_skew_seconds` | Gauge | Last clock skew (server minus client timestamp) for HMAC probes; positive = client behind |
 | `link_server_unauth_hmac_frames_total` | Counter | Bare 32-byte HMAC frames received by a server with no `-echo-secret` (see Notes) |
+| `link_target_info` | Gauge | Target metadata, always 1; labels `{source, target, address, protocol}` identify the probe protocol (`udp` or `icmp`) |
 | `link_metrics_auth_failures_total` | Counter | Rejected Basic auth attempts on `/metrics` and `/status` |
 | `link_ping_build_info` | Gauge | Build version, always 1 |
 

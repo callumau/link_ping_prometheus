@@ -89,7 +89,7 @@ func resolveRuntimeConfig() (resolvedConfig, error) {
 	}
 	rc.Startup = sf
 	rc.Mode = *config.Default.Mode
-	if rc.Mode != "server" {
+	if rc.Mode != "server" || config.ProbeEndpointEnabled() {
 		cfg, err := config.BuildProberConfig()
 		if err != nil {
 			return resolvedConfig{}, err
@@ -324,30 +324,48 @@ func (p *Program) Run() error {
 
 	// Bind the metrics listener before probing starts, so a bind failure aborts
 	// startup instead of leaving an agent with no /metrics endpoint.
+	runCtx, runCancel := context.WithCancel(ctx)
+	defer runCancel()
+	var probeMgr *prober.ProbeManager
+	if config.ProbeEndpointEnabled() {
+		probeMgr = prober.NewProbeManager(runCtx, prober.ProbeManagerConfig{
+			BaseConfig: cfg,
+			IdleTTL:    *config.Default.ProbeIdleTTL,
+			MaxTargets: *config.Default.ProbeMaxTargets,
+			Warmup:     *config.Default.ProbeWarmup,
+			Allow:      rc.Startup.ProbeAllow,
+		})
+	}
 	startMetrics := p.testServeMetrics
 	if startMetrics == nil {
+		var probeHandler http.Handler
+		if probeMgr != nil {
+			probeHandler = probeMgr.Handler(*config.Default.MetricsGzip)
+		}
 		startMetrics = func() (*http.Server, <-chan struct{}, error) {
 			return httpserver.Start(httpserver.Config{
-				Addr:   *config.Default.Metrics,
-				User:   user,
-				Pass:   pass,
-				Cert:   cert,
-				Key:    key,
-				Status: statusReg,
-				Gzip:   *config.Default.MetricsGzip,
-				Mode:   mode,
+				Addr:         *config.Default.Metrics,
+				User:         user,
+				Pass:         pass,
+				Cert:         cert,
+				Key:          key,
+				Status:       statusReg,
+				Gzip:         *config.Default.MetricsGzip,
+				Mode:         mode,
+				ProbeHandler: probeHandler,
 			})
 		}
 	}
 	metricsSrv, metricsDone, err := startMetrics()
 	if err != nil {
+		if probeMgr != nil {
+			probeMgr.Close()
+		}
 		return err
 	}
 
 	// A mid-run metrics-serve failure cancels the mode loops: a monitor without
 	// /metrics looks healthy and nothing restarts it.
-	runCtx, runCancel := context.WithCancel(ctx)
-	defer runCancel()
 	modeDone := make(chan error, 1)
 	go func() { modeDone <- runModes(runCtx, mode, cfg, rc.Source, rc.Allow, echoSecret, echoSecretOld) }()
 	var modeErr error
@@ -370,6 +388,9 @@ func (p *Program) Run() error {
 	case <-time.After(httpserver.ShutdownJoinGrace):
 		slog.Warn("metrics server drain grace exceeded; continuing exit", "grace", httpserver.ShutdownJoinGrace)
 	}
+	if probeMgr != nil {
+		probeMgr.Close()
+	}
 	return modeErr
 }
 
@@ -388,6 +409,9 @@ func runModes(
 		return prober.RunServer(ctx, *config.Default.Listen, sourceForServer, allow, echoSecret, echoSecretOld)
 	case "client":
 		return prober.RunClient(ctx, cfg)
+	case "probe":
+		<-ctx.Done()
+		return nil
 	case "both":
 		// Local WaitGroup: Add precedes the goroutine and Wait runs here, so no race.
 		modeCtx, modeCancel := context.WithCancel(ctx)

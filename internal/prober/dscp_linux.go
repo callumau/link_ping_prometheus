@@ -26,13 +26,19 @@ func setDSCP(conn net.Conn, dscp int, remote net.Addr) error {
 	if err != nil {
 		return err
 	}
-	udp, ok := remote.(*net.UDPAddr)
-	if !ok || udp.IP == nil {
-		return errors.New("remote is not a UDP address")
+	var ip net.IP
+	switch a := remote.(type) {
+	case *net.UDPAddr:
+		ip = a.IP
+	case *net.IPAddr:
+		ip = a.IP
+	}
+	if ip == nil {
+		return errors.New("remote is not an IP address")
 	}
 	var serr error
 	if ctlErr := rc.Control(func(fd uintptr) {
-		if udp.IP.To4() != nil {
+		if ip.To4() != nil {
 			serr = unix.SetsockoptInt(int(fd), unix.IPPROTO_IP, unix.IP_TOS, dscp<<2)
 		} else {
 			serr = unix.SetsockoptInt(int(fd), unix.IPPROTO_IPV6, unix.IPV6_TCLASS, dscp<<2)

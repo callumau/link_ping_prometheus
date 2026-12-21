@@ -11,12 +11,55 @@ import (
 	"link_ping_prometheus/internal/filetrust"
 )
 
+// Protocol selects the probe transport for a target: UDP echo (the default) or
+// ICMP echo.
+type Protocol string
+
+const (
+	ProtocolUDP  Protocol = "udp"
+	ProtocolICMP Protocol = "icmp"
+)
+
+// ParseProtocol parses a target protocol string; empty means the default UDP.
+func ParseProtocol(s string) (Protocol, error) {
+	switch s {
+	case "", string(ProtocolUDP):
+		return ProtocolUDP, nil
+	case string(ProtocolICMP):
+		return ProtocolICMP, nil
+	default:
+		return "", fmt.Errorf("unsupported protocol %q (allowed: udp, icmp)", s)
+	}
+}
+
+// EffectiveProtocol resolves the target's protocol: empty means UDP.
+func (t Target) EffectiveProtocol() Protocol {
+	if t.Protocol == "" {
+		return ProtocolUDP
+	}
+	return t.Protocol
+}
+
 // Target identifies a single probe destination.
 type Target struct {
 	Name     string        `json:"name"`
 	Address  string        `json:"address"`
+	Protocol Protocol      `json:"protocol,omitempty"`
 	Interval time.Duration `json:"interval,omitempty"`
 	Timeout  time.Duration `json:"timeout,omitempty"`
+
+	// dialAddress is an internal pinned IP literal used by /probe after the
+	// hostname has been resolved and validated against the allowlist, so a
+	// later dial cannot DNS-rebind. Address stays the exported label.
+	dialAddress string
+}
+
+// effectiveDialAddress returns the pinned dial address when set, else Address.
+func (t Target) effectiveDialAddress() string {
+	if t.dialAddress != "" {
+		return t.dialAddress
+	}
+	return t.Address
 }
 
 // EffectiveTiming resolves the interval and timeout: a per-target override wins,
@@ -38,6 +81,7 @@ func (t *Target) UnmarshalJSON(data []byte) error {
 	type raw struct {
 		Name     string          `json:"name"`
 		Address  string          `json:"address"`
+		Protocol string          `json:"protocol"`
 		Interval json.RawMessage `json:"interval"`
 		Timeout  json.RawMessage `json:"timeout"`
 	}
@@ -49,6 +93,9 @@ func (t *Target) UnmarshalJSON(data []byte) error {
 	}
 	t.Name = r.Name
 	t.Address = r.Address
+	// Keep "" as "" so the zero value stays the default UDP; validateTargets
+	// rejects unknown protocol strings.
+	t.Protocol = Protocol(r.Protocol)
 	var err error
 	if t.Interval, err = parseDurationField(r.Interval, "interval", "500ms"); err != nil {
 		return err
@@ -161,18 +208,36 @@ func (s *supervisor) logConfigWarnings() {
 			"fix", "raise -targets-reload-interval (e.g. 30s)")
 	}
 	// Per-target interval/timeout warnings (0 means use global, already validated >0 when set).
+	icmpWithSecret := false
 	for _, tg := range cfg.Targets {
 		effInterval, effTimeout := tg.EffectiveTiming(cfg)
 		if effInterval >= effTimeout {
 			slog.Warn("Per-target interval >= timeout; probes will queue",
 				"target", tg.Name, "interval", effInterval, "timeout", effTimeout)
 		}
+		if tg.EffectiveProtocol() == ProtocolICMP {
+			if effInterval < 500*time.Millisecond {
+				slog.Warn("ICMP target interval below 500ms; routers often rate-limit ICMP echo or apply control-plane policing (CoPP), which causes spurious loss",
+					"target", tg.Name, "interval", effInterval,
+					"fix", "raise -interval or the per-target interval to >=500ms")
+			}
+			if cfg.EchoSecret != "" {
+				icmpWithSecret = true
+			}
+		}
+	}
+	if icmpWithSecret {
+		slog.Info("-echo-secret only applies to UDP targets; ICMP targets probe without HMAC")
 	}
 
 	// Warn when the probe rate would exceed the server's caps: dropped probes read
-	// as artificial loss. Uses the EFFECTIVE interval.
+	// as artificial loss. Uses the EFFECTIVE interval. Only UDP targets hit the
+	// UDP echo server, so ICMP targets are excluded.
 	var pps float64
 	for _, tg := range cfg.Targets {
+		if tg.EffectiveProtocol() != ProtocolUDP {
+			continue
+		}
 		interval, _ := tg.EffectiveTiming(cfg)
 		if interval > 0 {
 			pps += 1 / interval.Seconds()
