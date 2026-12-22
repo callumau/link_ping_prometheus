@@ -10,7 +10,7 @@
     <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
-    <Property Id="SERVICE_ARGS" Value="-mode=probe -metrics=127.0.0.1:2112 -log-file=[CommonAppDataFolder]link_ping_prometheus\logs\service.log -svc=run" />
+    <Property Id="SERVICE_ARGS" Value="-mode=probe -metrics=127.0.0.1:2112 -log-file=&quot;[CommonAppDataFolder]link_ping_prometheus\logs\service.log&quot; -svc=run" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="link_ping_prometheus">

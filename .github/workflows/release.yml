@@ -264,10 +264,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  # Native Windows MSI built alongside the standalone .exe archives that
-  # GoReleaser publishes. Kept as a separate job so it never touches the
-  # release job's signing identity; it only uploads the MSI to the existing
-  # GitHub Release.
+  # Native Windows MSI built from the GoReleaser-produced Windows binary so it
+  # packages the exact versioninfo-stamped (and signed, when enabled) .exe,
+  # attests SLSA build provenance for the MSI, and uploads it to the Release.
   windows-msi:
     name: Windows MSI
     needs: release
@@ -275,23 +274,35 @@ jobs:
     if: github.repository == 'callumau/link_ping_prometheus'
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
-      # Same SHA pins as the rest of the workflows (v7.0.1 checkout, v7.0.0 setup-go).
+      # Same SHA pins as the rest of the workflows (v7.0.1 checkout).
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
-      - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
-        with:
-          go-version: "1.27.5"
-          cache: false
-
-      - name: Build Windows binary
+      - name: Validate tag and fetch released Windows binary
         shell: pwsh
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          go build -trimpath -ldflags "-s -w -X main.version=${{ github.ref_name }}" -o link_ping_prometheus.exe .
+          if ($env:REF_NAME -notmatch '^v([0-9]+\.[0-9]+\.[0-9]+)(?:-[A-Za-z0-9.+-]+)?$') {
+            throw "Unexpected release tag format: $env:REF_NAME"
+          }
+          $msiVersion = $Matches[1]
+          $fileVersion = $env:REF_NAME.Substring(1)
+          gh release download $env:REF_NAME --pattern '*_windows_amd64.zip' --dir msi-stage
+          $zip = Get-ChildItem -Path msi-stage -Filter '*_windows_amd64.zip' | Select-Object -First 1
+          if (-not $zip) { throw "No windows_amd64.zip release asset found" }
+          Expand-Archive -Path $zip.FullName -DestinationPath msi-stage -Force
+          $exe = Get-ChildItem -Path msi-stage -Recurse -Filter 'link_ping_prometheus.exe' | Select-Object -First 1
+          if (-not $exe) { throw "link_ping_prometheus.exe not found in archive" }
+          Copy-Item -Path $exe.FullName -Destination 'link_ping_prometheus.exe' -Force
+          "MSI_VERSION=$msiVersion" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "MSI_PATH=link_ping_prometheus_${fileVersion}_windows_amd64.msi" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: Build Windows MSI (WiX v4)
         shell: pwsh
@@ -300,13 +311,16 @@ jobs:
           dotnet tool install --global wix --version 4.0.6
           wix --version
           wix extension add -g WixToolset.Util.wixext/4.0.6
-          $version = "${{ github.ref_name }}".TrimStart('v')
-          $msi = "link_ping_prometheus_${version}_windows_amd64.msi"
-          wix build installer/windows/wix/link_ping_prometheus.wxs -ext WixToolset.Util.wixext -arch x64 -d Version=$version -d BinaryPath=link_ping_prometheus.exe -o $msi
-          "MSI_PATH=$msi" | Out-File -FilePath $env:GITHUB_ENV -Append
+          wix build installer/windows/wix/link_ping_prometheus.wxs -ext WixToolset.Util.wixext -arch x64 -d "Version=$env:MSI_VERSION" -d BinaryPath=link_ping_prometheus.exe -o $env:MSI_PATH
+
+      - name: Attest MSI build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # yamllint disable-line rule:line-length
+        with:
+          subject-path: ${{ env.MSI_PATH }}
 
       - name: Upload MSI to GitHub Release
         shell: pwsh
         env:
+          REF_NAME: ${{ github.ref_name }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "${{ github.ref_name }}" "$env:MSI_PATH" --clobber
+        run: gh release upload $env:REF_NAME $env:MSI_PATH --clobber

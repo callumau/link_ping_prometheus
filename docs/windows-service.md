@@ -2,90 +2,71 @@
 
 ## 1. Quick Install (MSI — Recommended)
 
-Download the `.msi` from
-[Releases](https://github.com/callumau/link_ping_prometheus/releases/latest)
-and double-click it. It installs a hardened Windows service in localhost-only
-`/probe` mode on `127.0.0.1:2112`, logs to
-`C:\ProgramData\link_ping_prometheus\logs\service.log`, and appears in
-**Settings → Apps** (Add/Remove Programs).
+Download the `.msi` from [Releases](https://github.com/callumau/link_ping_prometheus/releases/latest) and double-click it.
 
-Verify it is running:
+It installs cleanly as a standard Windows service (no batch or PowerShell scripts), appears in **Settings → Apps**, and starts immediately in localhost-only `/probe` mode (`127.0.0.1:2112`) with logs at `C:\ProgramData\link_ping_prometheus\logs\service.log`.
+
+Verify it works:
 
 ```powershell
 Invoke-WebRequest 'http://127.0.0.1:2112/probe?target=1.1.1.1&protocol=icmp' -UseBasicParsing
 ```
 
-Silent install with custom arguments (`SERVICE_ARGS` is the only property you
-normally need to override):
+### Silent / Customised MSI Install
+
+Override `SERVICE_ARGS` during silent installs (GPO, Intune, Ansible, or PowerShell):
 
 ```powershell
-msiexec /i link_ping_prometheus_0.0.1_windows_amd64.msi /qn SERVICE_ARGS="-mode=probe -metrics=127.0.0.1:2112 -log-file=C:\ProgramData\link_ping_prometheus\logs\service.log -svc=run"
+msiexec /i link_ping_prometheus_windows_amd64.msi /qn SERVICE_ARGS="-mode=client -target=192.0.2.10:4000 -probe-endpoint -metrics=127.0.0.1:2112 -log-file=C:\ProgramData\link_ping_prometheus\logs\service.log -svc=run"
 ```
-
-The MSI uses native Windows Installer tables (no `sc.exe`/`icacls.exe`
-shellouts): delayed auto-start, dependencies on `Tcpip` and `W32Time`,
-restart-on-failure after 5s, and ACL-hardened `C:\ProgramData\link_ping_prometheus`
-and `logs` directories granting full access only to `LocalSystem` and
-`Administrators`.
 
 ## 2. Standalone `.exe` Install (Manual / Portable)
 
+Run from an elevated PowerShell prompt:
+
 ```powershell
+New-Item -ItemType Directory -Force 'C:\ProgramData\link_ping_prometheus\logs' | Out-Null
 link_ping_prometheus.exe -mode=probe -metrics=127.0.0.1:2112 -log-file="C:\ProgramData\link_ping_prometheus\logs\service.log" -svc=install
 sc.exe start link_ping_prometheus
 Invoke-WebRequest 'http://127.0.0.1:2112/readyz' -UseBasicParsing
-Invoke-WebRequest 'http://127.0.0.1:2112/metrics' -UseBasicParsing
 ```
 
-`-svc=install` validates the same configuration a foreground run checks and
-refuses to install a broken command line. Under the service stdout is
-discarded, so always pass `-log-file`.
+`-svc=install` validates your flags before writing the service entry (delayed auto-start, `Tcpip` + `W32Time` dependencies, and 5s restart-on-failure). Always pass `-log-file` because stdout is discarded under Windows services.
 
-## 3. Common Customizations
+## 3. Common Customisations
 
-### Probe a remote UDP echo server
+### Probe a Remote UDP Echo Server (plus local `/probe`)
 
 ```powershell
 link_ping_prometheus.exe -mode=client -target="192.0.2.10:4000" -probe-endpoint -metrics=127.0.0.1:2112 -log-file="C:\ProgramData\link_ping_prometheus\logs\service.log" -svc=install
 ```
 
-### Set secrets (never in service arguments)
+### Add Secrets Safely (HMAC or Metrics Auth)
 
-The SCM reads a `REG_MULTI_SZ` **value** named `Environment` on the service
-key. Protect the key to SYSTEM + Administrators first, then write the value:
+Never pass secrets as CLI flags. Do **not** use machine-wide environment variables (they are readable by every local user and the uninstaller does not remove them). Instead, lock the service registry key to `SYSTEM` + `Administrators` and store them in the service's `Environment` `MultiString` value:
 
 ```powershell
 $k = 'HKLM:\SYSTEM\CurrentControlSet\Services\link_ping_prometheus'
-$a = Get-Acl $k
+$a = Get-Acl -Path $k
 $a.SetSecurityDescriptorSddlForm('D:P(A;CI;KA;;;SY)(A;CI;KA;;;BA)(A;;KA;;;SY)(A;;KA;;;BA)')
 Set-Acl -Path $k -AclObject $a
 Set-ItemProperty -Path $k -Name Environment -Type MultiString -Value @(
-    'LINK_PING_ECHO_SECRET=<at-least-16-chars>',
-    'LINK_PING_METRICS_USER=<user>',
-    'LINK_PING_METRICS_PASS=<pass>'
+    'LINK_PING_ECHO_SECRET=<at-least-16-chars>'
 )
 Restart-Service link_ping_prometheus
 ```
 
-It is a **value**, not a subkey: an `Environment` *key* full of `REG_SZ`
-values is ignored by the SCM, so the service starts with no credentials and
-looks healthy. Do **not** use machine-wide variables (System Properties →
-Environment Variables): every local user can read them, and the uninstaller
-does not remove them. Basic-auth metrics credentials also require TLS
-(`-metrics-tls-cert`/`-metrics-tls-key`) unless you pass
-`-metrics-allow-insecure`.
+*(Note: `Environment` must be a `MultiString` **value** on the service key, not a subkey. If you also set `LINK_PING_METRICS_USER`/`LINK_PING_METRICS_PASS`, include `-metrics-tls-cert`/`-metrics-tls-key` or `-metrics-allow-insecure`.)*
 
-### Upgrading and uninstalling
+### Upgrade or Uninstall
 
-- **MSI:** run the newer `.msi` to upgrade in place (keep `SERVICE_ARGS` if
-  customizing), or uninstall via **Settings → Apps**.
-- **`.exe`:** stop the service, replace the binary, start the service; remove
-  with `link_ping_prometheus.exe -svc=uninstall`.
+- **MSI:** Run the newer `.msi` to upgrade in place (pass `SERVICE_ARGS=...` again if you customised it), or remove via **Settings → Apps**.
+- **`.exe`:** Stop the service, replace `link_ping_prometheus.exe`, and start it again. To remove: `link_ping_prometheus.exe -svc=uninstall`.
 
-## 4. Advanced / Enterprise Notes
+## 4. Further Reading
 
-- Batch wizard (ACL checks, credential prompts, escalating restart ladder):
-  [`installer/windows/install-service.bat`](../installer/windows/install-service.bat)
-- Fleet deployment: [Ansible](ansible.md)
-- Security model and rotation runbook: [Security](security.md)
-- Signing and verification: [Release signing](release-signing.md)
+- [Grafana Alloy & Dashboard](scraping.md) — scraping `/metrics` and `/probe`
+- [Ansible deployment](ansible.md) — automated fleet rollout
+- [Security & secret rotation](security.md)
+- [Release signing & verification](release-signing.md)
+- Legacy batch wizard: [`installer/windows/install-service.bat`](../installer/windows/install-service.bat)

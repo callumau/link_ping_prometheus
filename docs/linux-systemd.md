@@ -1,6 +1,6 @@
-# Linux (systemd)
+# Linux (`systemd`)
 
-## Step 1 — Copy the binary and unit
+## 1. Install the Binary and Unit
 
 ```sh
 sudo install -m 0755 link_ping_prometheus /usr/local/bin/link_ping_prometheus
@@ -8,24 +8,21 @@ sudo install -m 0644 installer/linux/link_ping_prometheus.service /etc/systemd/s
 sudo systemctl daemon-reload
 ```
 
-The hardened unit runs as `User=nobody` with an empty capability set,
-`ProtectSystem=strict`, `PrivateDevices`, and `time-sync.target` ordering. Edit
-`User=`/`Group=` only if your distro spells the unprivileged account
-differently.
+The unit runs as `nobody` with strict sandboxing and `time-sync.target` ordering. If your distro uses `nobody:nobody` instead of `nobody:nogroup`, update `Group=` in the unit file.
 
-## Step 2 — Configure `/etc/link_ping_prometheus.env`
+## 2. Configure `/etc/link_ping_prometheus.env`
 
-Put flags in `OPTIONS` and secrets in environment variables — never on the
-command line (it is visible through `/proc`):
+Put flags in `OPTIONS` and secrets in environment variables (`chmod 600` so secrets stay private):
 
 ```sh
+# Localhost-only ICMP /probe mode (simplest)
 sudo tee /etc/link_ping_prometheus.env >/dev/null <<'EOF'
 OPTIONS="-mode=probe -metrics=127.0.0.1:2112"
 EOF
 sudo chmod 600 /etc/link_ping_prometheus.env
 ```
 
-Agentless localhost ICMP `/probe` (above). For point-to-point UDP echo instead:
+Or for point-to-point UDP echo:
 
 ```sh
 # UDP server (fail-closed: -allow is required)
@@ -37,31 +34,20 @@ OPTIONS="-mode=client -target=192.0.2.10:4000 -source=site-b -metrics=127.0.0.1:
 LINK_PING_ECHO_SECRET=<at-least-16-chars>
 ```
 
-Keep every flag value **space-free**: systemd word-splits the unquoted
-`$OPTIONS` expansion.
+Keep flag values space-free because `systemd` word-splits `$OPTIONS`.
 
-## Step 3 — Enable, start and verify
+## 3. Start and Verify
 
 ```sh
 sudo systemctl enable --now link_ping_prometheus
 sudo systemctl status link_ping_prometheus
+
 curl 'http://127.0.0.1:2112/probe?target=1.1.1.1&protocol=icmp'   # probe mode
 curl 'http://127.0.0.1:2112/metrics'                              # UDP server/client
 ```
 
 ## Notes
 
-- **NTP sync:** `-echo-secret` enforces a ±30s replay window; clocks must be
-  roughly NTP-synchronized (`time-sync.target` ordering handles boot order).
-- **Unprivileged ICMP:** `/probe` ICMP uses unprivileged ping sockets; ensure
-  `net.ipv4.ping_group_range` covers the service group (`nobody`) if the distro
-  restricts it (`sysctl net.ipv4.ping_group_range`).
-- **Targets reload:** in client/both mode use an absolute `-targets` path
-  (e.g. `/etc/link_ping_prometheus/targets.json`); `systemctl reload
-  link_ping_prometheus` sends SIGHUP and reloads the file without a restart.
-- **Metrics exposure:** `-metrics=127.0.0.1:2112` is deliberate. A wildcard bind
-  (`:2112`) exposes probe topology and needs Basic auth plus TLS (or
-  `-metrics-allow-insecure`) or a firewall rule.
-
-The full hardened unit lives at
-[`installer/linux/link_ping_prometheus.service`](../installer/linux/link_ping_prometheus.service).
+- **Unprivileged ICMP:** Linux ICMP probing uses unprivileged ping sockets (`net.ipv4.ping_group_range`). If ICMP returns permission errors, ensure `ping_group_range` includes `id -g nobody` (e.g. `sudo sysctl -w net.ipv4.ping_group_range="$(id -g nobody) $(id -g nobody)"`).
+- **NTP sync:** `-echo-secret` enforces a ±30s replay window, so clocks should be NTP-synchronised.
+- **Hot reload:** When using `-targets=/etc/link_ping_prometheus/targets.json`, run `sudo systemctl reload link_ping_prometheus` to reload without a restart.
