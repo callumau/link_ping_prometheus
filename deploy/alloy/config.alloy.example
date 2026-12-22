@@ -2,7 +2,9 @@
 // scrapes both static UDP targets (/metrics) and on-demand continuous ICMP
 // targets (/probe) on localhost, keeping only link_* series.
 //
-// Set GCLOUD_RW_API_KEY (or your remote_write token) in Alloy's environment.
+// Add your own prometheus.remote_write "default" block (Prometheus, Mimir,
+// VictoriaMetrics, Grafana Cloud, etc.), or point forward_to at your existing
+// remote_write receiver.
 
 prometheus.scrape "link_ping" {
 	targets = [{
@@ -69,15 +71,4 @@ prometheus.relabel "link_ping_keep" {
 	}
 
 	forward_to = [prometheus.remote_write.default.receiver]
-}
-
-prometheus.remote_write "default" {
-	endpoint {
-		url = "https://prometheus-prod-XX.grafana.net/api/prom/push"
-
-		basic_auth {
-			username = "<your-prometheus-username>"
-			password = sys.env("GCLOUD_RW_API_KEY")
-		}
-	}
 }
