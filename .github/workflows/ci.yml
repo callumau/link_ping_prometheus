@@ -320,3 +320,16 @@ jobs:
           LPP_E2E_WINDOWS_INSTALL: "1"
           LPP_E2E_WINDOWS: "1"
         run: go test -count=1 -race -timeout 30m -v ./...
+
+      # Verify the native WiX v4 MSI compiles on Windows. Pinned to 4.0.6
+      # like the release workflow so a WXS schema regression fails CI, not
+      # the release.
+      - name: Build Windows MSI (WiX v4)
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:USERPROFILE\.dotnet\tools;$env:PATH"
+          dotnet tool install --global wix --version 4.0.6
+          wix --version
+          wix extension add -g WixToolset.Util.wixext/4.0.6
+          go build -o link_ping_prometheus.exe .
+          wix build installer/windows/wix/link_ping_prometheus.wxs -ext WixToolset.Util.wixext -arch x64 -d Version=0.0.1 -d BinaryPath=link_ping_prometheus.exe -o link_ping_prometheus.msi

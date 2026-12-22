@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+  <Package Name="Link Ping Prometheus"
+           Manufacturer="link_ping_prometheus"
+           Version="$(var.Version)"
+           UpgradeCode="8B3F1D7E-4E2A-4D8C-9A61-3C7E5F2A1B90"
+           Scope="perMachine"
+           InstallerVersion="500">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Property Id="SERVICE_ARGS" Value="-mode=probe -metrics=127.0.0.1:2112 -log-file=[CommonAppDataFolder]link_ping_prometheus\logs\service.log -svc=run" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="link_ping_prometheus">
+        <Component Id="LinkPingExecutable" Guid="2E6D6E43-6B0B-4F8E-9A4C-4F6B6D2A9C11">
+          <File Id="LinkPingExe"
+                Source="$(var.BinaryPath)"
+                Name="link_ping_prometheus.exe"
+                KeyPath="yes" />
+          <ServiceInstall Id="LinkPingService"
+                          Name="link_ping_prometheus"
+                          DisplayName="Link Ping Prometheus"
+                          Description="Continuous UDP and ICMP link monitor for Prometheus"
+                          Type="ownProcess"
+                          Start="auto"
+                          ErrorControl="normal"
+                          Arguments="[SERVICE_ARGS]">
+            <ServiceDependency Id="Tcpip" />
+            <ServiceDependency Id="W32Time" />
+            <util:ServiceConfig FirstFailureActionType="restart"
+                                SecondFailureActionType="restart"
+                                ThirdFailureActionType="restart"
+                                RestartServiceDelayInSeconds="5"
+                                ResetPeriodInDays="1" />
+            <ServiceConfig DelayedAutoStart="yes"
+                           OnInstall="yes"
+                           OnReinstall="yes" />
+          </ServiceInstall>
+          <ServiceControl Id="StartStopLinkPingService"
+                          Name="link_ping_prometheus"
+                          Start="install"
+                          Stop="both"
+                          Remove="uninstall"
+                          Wait="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="CommonAppDataFolder">
+      <Directory Id="LINKPINGDATAFOLDER" Name="link_ping_prometheus">
+        <Component Id="LinkPingDataDirectory" Guid="6A1F0B2C-7D4E-4B8A-9E31-5C2D8F0A7B21" KeyPath="yes">
+          <CreateFolder>
+            <util:PermissionEx User="LocalSystem" GenericAll="yes" />
+            <util:PermissionEx User="Administrators" GenericAll="yes" />
+          </CreateFolder>
+        </Component>
+        <Directory Id="LINKPINGLOGFOLDER" Name="logs">
+          <Component Id="LinkPingLogDirectory" Guid="9C3E5A71-2F8B-4D6C-A1E4-7B0D9F3C6E52" KeyPath="yes">
+            <CreateFolder>
+              <util:PermissionEx User="LocalSystem" GenericAll="yes" />
+              <util:PermissionEx User="Administrators" GenericAll="yes" />
+            </CreateFolder>
+          </Component>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="MainFeature" Title="Link Ping Prometheus" Level="1">
+      <ComponentRef Id="LinkPingExecutable" />
+      <ComponentRef Id="LinkPingDataDirectory" />
+      <ComponentRef Id="LinkPingLogDirectory" />
+    </Feature>
+  </Package>
+</Wix>

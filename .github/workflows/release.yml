@@ -263,3 +263,50 @@ jobs:
           gh release edit "$TAG" --notes-file "$BODY"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # Native Windows MSI built alongside the standalone .exe archives that
+  # GoReleaser publishes. Kept as a separate job so it never touches the
+  # release job's signing identity; it only uploads the MSI to the existing
+  # GitHub Release.
+  windows-msi:
+    name: Windows MSI
+    needs: release
+    runs-on: windows-latest
+    if: github.repository == 'callumau/link_ping_prometheus'
+    permissions:
+      contents: write
+    steps:
+      # Same SHA pins as the rest of the workflows (v7.0.1 checkout, v7.0.0 setup-go).
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version: "1.27.5"
+          cache: false
+
+      - name: Build Windows binary
+        shell: pwsh
+        run: |
+          go build -trimpath -ldflags "-s -w -X main.version=${{ github.ref_name }}" -o link_ping_prometheus.exe .
+
+      - name: Build Windows MSI (WiX v4)
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:USERPROFILE\.dotnet\tools;$env:PATH"
+          dotnet tool install --global wix --version 4.0.6
+          wix --version
+          wix extension add -g WixToolset.Util.wixext/4.0.6
+          $version = "${{ github.ref_name }}".TrimStart('v')
+          $msi = "link_ping_prometheus_${version}_windows_amd64.msi"
+          wix build installer/windows/wix/link_ping_prometheus.wxs -ext WixToolset.Util.wixext -arch x64 -d Version=$version -d BinaryPath=link_ping_prometheus.exe -o $msi
+          "MSI_PATH=$msi" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Upload MSI to GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "${{ github.ref_name }}" "$env:MSI_PATH" --clobber

@@ -49,6 +49,31 @@ func indexOf(t *testing.T, path, body, needle string) int {
 	return i
 }
 
+// TestWindowsMSIHardening pins the native MSI service/directory hardening:
+// the service is installed through the SCM tables (no sc.exe shellout), the
+// log directories get explicit SYSTEM/Administrators ACLs through the WiX
+// Util extension (no icacls.exe shellout), and the default arguments bind
+// metrics to localhost only so a fresh install is not exposed.
+func TestWindowsMSIHardening(t *testing.T) {
+	path := "installer/windows/wix/link_ping_prometheus.wxs"
+	body := readDeploymentFile(t, path)
+
+	for _, needle := range []string{
+		"ServiceInstall",
+		"ServiceControl",
+		`DelayedAutoStart="yes"`,
+		"Tcpip",
+		"W32Time",
+		"127.0.0.1:2112",
+		"util:PermissionEx",
+	} {
+		mustContain(t, path, body, needle, "native MSI hardening must be present")
+	}
+	for _, forbidden := range []string{"icacls", "sc.exe", "reg.exe"} {
+		mustNotContain(t, path, body, forbidden, "the MSI must not shell out to system tools")
+	}
+}
+
 // TestWindowsInstallerUsesTheSCMEnvironmentValue pins both halves of the
 // Windows credential mechanism, which the audit found shipped broken:
 //
