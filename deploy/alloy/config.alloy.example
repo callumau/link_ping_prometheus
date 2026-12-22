@@ -1,0 +1,83 @@
+// Example Grafana Alloy configuration for link_ping_prometheus:
+// scrapes both static UDP targets (/metrics) and on-demand continuous ICMP
+// targets (/probe) on localhost, keeping only link_* series.
+//
+// Set GCLOUD_RW_API_KEY (or your remote_write token) in Alloy's environment.
+
+prometheus.scrape "link_ping" {
+	targets = [{
+		"__address__" = "127.0.0.1:2112",
+	}]
+	metrics_path    = "/metrics"
+	scrape_interval = "1m"
+	scrape_timeout  = "10s"
+	forward_to      = [prometheus.relabel.link_ping_keep.receiver]
+}
+
+// Continuous ICMP /probe targets (each runs a background probe loop and
+// stops automatically after 5m with no scrapes).
+discovery.relabel "link_ping_icmp_targets" {
+	targets = [
+		{ "__address__" = "1.1.1.1",        "name" = "cloudflare-1" },
+		{ "__address__" = "1.0.0.1",        "name" = "cloudflare-2" },
+		{ "__address__" = "8.8.8.8",        "name" = "google-dns-1" },
+		{ "__address__" = "8.8.4.4",        "name" = "google-dns-2" },
+		{ "__address__" = "9.9.9.9",        "name" = "quad9-dns" },
+		{ "__address__" = "208.67.222.222", "name" = "opendns" },
+		{ "__address__" = "google.com",     "name" = "google" },
+		{ "__address__" = "cloudflare.com", "name" = "cloudflare" },
+		{ "__address__" = "github.com",     "name" = "github" },
+		{ "__address__" = "192.168.1.1",    "name" = "local-gateway" },
+	]
+
+	rule {
+		source_labels = ["__address__"]
+		target_label  = "__param_target"
+	}
+	rule {
+		source_labels = ["name"]
+		target_label  = "__param_name"
+	}
+	rule {
+		target_label = "__param_protocol"
+		replacement  = "icmp"
+	}
+	rule {
+		target_label = "__address__"
+		replacement  = "127.0.0.1:2112"
+	}
+}
+
+prometheus.scrape "link_ping_icmp" {
+	targets         = discovery.relabel.link_ping_icmp_targets.output
+	metrics_path    = "/probe"
+	scrape_interval = "1m"
+	scrape_timeout  = "10s"
+	forward_to      = [prometheus.relabel.link_ping_keep.receiver]
+}
+
+prometheus.relabel "link_ping_keep" {
+	rule {
+		source_labels = ["__name__"]
+		regex         = "link_.*"
+		action        = "keep"
+	}
+
+	rule {
+		target_label = "instance"
+		replacement  = constants.hostname
+	}
+
+	forward_to = [prometheus.remote_write.default.receiver]
+}
+
+prometheus.remote_write "default" {
+	endpoint {
+		url = "https://prometheus-prod-XX.grafana.net/api/prom/push"
+
+		basic_auth {
+			username = "<your-prometheus-username>"
+			password = sys.env("GCLOUD_RW_API_KEY")
+		}
+	}
+}

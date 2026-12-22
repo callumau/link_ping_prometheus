@@ -1,5 +1,7 @@
 # Grafana Alloy & Dashboard
 
+A complete ready-to-use demo config (both `/metrics` and `/probe` ICMP targets) is available at [`deploy/alloy/config.alloy.example`](../deploy/alloy/config.alloy.example).
+
 ## Scraping `/metrics` (UDP Echo Targets)
 
 This scrapes `/metrics` on `localhost:2112`, keeps only `link_*` series (dropping `go_*` and `process_*`), and forwards to your `prometheus.remote_write "default"` block.
