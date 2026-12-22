@@ -1,44 +1,59 @@
-# Link Monitor (UDP Ping Prometheus Exporter)
+# Link Monitor (UDP + ICMP Ping Prometheus Exporter)
 
-Point-to-point link monitor for Prometheus, written in Go: active UDP echo
-probes measure RTT, packet loss and jitter with an RFC 6298 adaptive timeout.
-Run one agent per node; each configured target is one monitored link. **Why
-UDP:** nothing is retransmitted, so a probe without an echo inside its
-timeout is true network loss; TCP probing hides loss as inflated RTT.
+Continuous UDP echo and ICMP link monitor for Prometheus: true network loss
+(UDP never retransmits), RTT, jitter and RFC 6298 adaptive RTO. Also ships an
+optional localhost-only `/probe` endpoint for agentless on-demand ICMP probing.
 
-## Documentation
+## Quick Start (60 seconds)
 
-Full guides live in [`docs/`](docs/README.md):
+### Option A — Agentless ICMP `/probe` (easiest, 1 node)
 
-- **Deployment** — [Windows service](docs/windows-service.md),
-  [Linux systemd](docs/linux-systemd.md), [Docker](docs/docker.md)
-  (`ghcr.io/callumau/link_ping_prometheus`), [Ansible](docs/ansible.md),
-  [mesh](docs/mesh-deployment.md)
-- **Configuration** — [targets file](docs/targets-file.md),
-  [operations and tuning](docs/operations.md)
-- **Monitoring** — [PromQL](docs/promql.md), [alert rules](docs/alerting.md),
-  [scraping](docs/scraping.md)
-- **Internals** — [wire protocol](docs/wire-protocol.md),
-  [security](docs/security.md), [development](docs/development.md)
+**Windows:** download the `.msi` from [Releases](../../releases/latest) and run
+it — it installs a hardened service in localhost-only `/probe` mode on
+`127.0.0.1:2112` automatically. Or run the standalone binary:
 
-## Quick start
+```powershell
+link_ping_prometheus.exe -mode=probe -metrics=127.0.0.1:2112
+```
 
-Run the echo server on one node, the prober on the other. The server is
-fail-closed: without `-allow` it refuses to start, and it echoes only the
-listed client IPs. Set `-echo-secret` on both ends: a server without it
-accepts the client's HMAC frame as a plain probe and echoes it, so a
-half-configured fleet reads healthy unauthenticated.
+**Linux:**
 
 ```sh
-# Node A - echo server
+./link_ping_prometheus -mode=probe -metrics=127.0.0.1:2112
+```
+
+Test immediately:
+
+```sh
+curl 'http://127.0.0.1:2112/probe?target=1.1.1.1&protocol=icmp'
+```
+
+### Option B — Point-to-point UDP Echo (2 nodes)
+
+```sh
+# Node A — echo server (fail-closed: -allow is required)
 ./link_ping_prometheus -mode=server -listen=":4000" -allow=192.0.2.11 -metrics="127.0.0.1:2112"
 
-# Node B - probe Node A, tagging every series with the local site
+# Node B — probe Node A
 ./link_ping_prometheus -mode=client -target="192.0.2.10:4000" -source="site-b" -metrics="127.0.0.1:2112"
 ```
 
-Then scrape both `/metrics` endpoints and open the
-[bundled dashboard](grafana-dashboard.json).
+Set `-echo-secret` on both ends so probes are HMAC-authenticated, and keep
+clocks NTP-synchronized (±30s replay window). Then scrape `/metrics` and open
+the [bundled dashboard](grafana-dashboard.json).
+
+## Install
+
+| Platform | Guide |
+| --- | --- |
+| Windows (`.msi` / `.exe`) | [Windows service](docs/windows-service.md) — MSI install, SCM crash recovery, ACL'd logs |
+| Linux (systemd) | [Linux systemd](docs/linux-systemd.md) — hardened unit in `installer/linux/` |
+| Containers | [Docker](docs/docker.md) — `ghcr.io/callumau/link_ping_prometheus` |
+| Fleets | [Ansible](docs/ansible.md) — `deploy/ansible/playbook.yml` |
+| Multiple sites | [Mesh deployment](docs/mesh-deployment.md) — one targets file, allowlist derived from it |
+
+Every option runs the same binary and flags; [deployment](docs/deployment.md)
+covers choosing one.
 
 ## Dashboard
 
@@ -49,19 +64,19 @@ It pins no datasource — panels use Grafana's default Prometheus datasource —
 and filters by `source`/`target`, both defaulting to **All**, so it imports
 without any site-specific configuration.
 
-## Installation
+## Documentation
 
-| Platform | Guide |
-| --- | --- |
-| Windows Server | [Windows service](docs/windows-service.md) — `-svc=install`, SCM crash recovery, ACL'd logs |
-| Linux (systemd) | [Linux systemd](docs/linux-systemd.md) — hardened unit in `installer/linux/` |
-| Containers | [Docker](docs/docker.md) |
-| Fleets | [Ansible](docs/ansible.md) — `deploy/ansible/playbook.yml` |
-| Multiple sites | [Mesh deployment](docs/mesh-deployment.md) — one targets file, allowlist derived from it |
+Full guides live in [`docs/`](docs/README.md):
 
-Every option runs the same binary and flags;
-[deployment](docs/deployment.md) covers choosing one. Synchronize clocks on
-every node: the HMAC replay window is ±30s.
+- **Deployment** — [Windows service](docs/windows-service.md),
+  [Linux systemd](docs/linux-systemd.md), [Docker](docs/docker.md),
+  [Ansible](docs/ansible.md), [mesh](docs/mesh-deployment.md)
+- **Configuration** — [targets file](docs/targets-file.md),
+  [operations and tuning](docs/operations.md)
+- **Monitoring** — [PromQL](docs/promql.md), [alert rules](docs/alerting.md),
+  [scraping](docs/scraping.md)
+- **Internals** — [wire protocol](docs/wire-protocol.md),
+  [security](docs/security.md), [development](docs/development.md)
 
 ## Code signing policy
 
@@ -76,7 +91,7 @@ policy are in [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md); the technical
 options and how to verify a signature are in
 [release signing](docs/release-signing.md).
 
-## Usage
+## Reference
 
 ```sh
 link_ping_prometheus -mode=<mode> [flags]
@@ -125,97 +140,26 @@ link_ping_prometheus -mode=<mode> [flags]
 | `-probe-allow-remote` | `false` | Allow `/probe` when `-metrics` is bound to a non-loopback address (requires `-metrics-user`/`-metrics-pass` and TLS) |
 | `-probe-warmup` | `1s` | Max time the first `/probe` scrape of a new target waits for an initial echo before responding (`0` disables) |
 
-More detail:
+Notes:
 
-- `-mode` defaults to `server`, and a server only echoes: no target is loaded,
-  no `link_up` series is exported and `/readyz` answers 200 regardless. An
-  agent started with client-probing flags (`-target`, `-targets`, `-interval`,
-  `-timeout`, …) and no `-mode` logs one warning naming the flags it dropped —
-  a monitor that reads healthy while measuring nothing.
-- `-allow-from-targets`: one shared targets file serves a whole mesh:
-  adding or renumbering a site is a one-line edit picked up by reload. Every
-  address must be an IP literal, because config load never resolves; combines
-  with `-allow`.
+- `-mode` defaults to `server`, which only echoes: no target is loaded and no
+  `link_up` series is exported. `-mode=probe` enables the loopback `/probe`
+  endpoint for agentless ICMP (or UDP) checks on demand.
 - `-interval` / `-timeout`: below `1ms` is rejected, as is an effective
-  timeout over 1000x the interval (that ratio is the in-flight window). With
-  `-adaptive=false`, a timeout below `200ms` warns of spurious loss on
-  moderate-RTT links.
-- `-reconnect-interval`: below `-interval` is rejected; `0` falls back to 5m.
-  Set `24h` to disable re-dialing.
-- `-targets-reload-interval`: `0` disables; SIGHUP also reloads on Unix, and
-  Windows services need this flag.
-- `-mtu-sweep`: Linux; Windows for IPv4 on 2003+ and IPv6 on 2019+/Win10
-  1703+. Unsupported socket options disable just the sweep, with one warning.
-  Results: `link_path_mtu_bytes`, `/status path_mtu_bytes`.
-- `-adaptive=false`: a link whose true RTT exceeds the fixed `-timeout` reads
-  as 100% loss with no warning — pick a timeout above the expected RTT.
-- `-metrics-user`: a username containing `:` is refused: Basic Auth splits at
-  the first colon.
-- `-metrics-pass`: prefer the environment variable, to keep the value out of
-  `ps`.
-- `-metrics-gzip`: off by default: promhttp pools one gzip writer per CPU
-  holding ~0.7MB of flate state — up to ~0.7MB x `GOMAXPROCS`.
-- `-mem-scavenge`: off by default; when enabled, below `100ms` is refused (exit 1), because every tick is a
-  stop-the-world `runtime.ReadMemStats` (plus a `debug.FreeOSMemory` once the
-  releasable threshold is met) in a process whose job is measuring RTT. Also
-  skipped unless at least 4MB of releasable heap is held
-  (`HEAP_IDLE - HEAP_RELEASED`). Runtime tuning, including the 128MiB
-  `GOMEMLIMIT` default, is in
-  [operations and tuning](docs/operations.md#memory-and-runtime-tuning).
-- `-log-file`: the agent enforces mode `0600` at startup, repairs wider modes
-  and refuses symlinked paths, since logs carry peer IPs and topology. On
-  Windows the same DACL applies: SYSTEM, Administrators and the service
-  account only, protected from inheritance.
-- `-hmac-coverage`: `full-frame` closes payload substitution riding a captured
-  tag and needs `-payload > 0` to differ from `header`; `header` probes
-  through a v0.7 echo server. The server accepts both whenever it has
-  `-echo-secret`, so upgrading it to >= v0.8 clears the one broken pairing
-  (v0.7 server + full-frame client). Invalid values are a startup error.
+  timeout over 1000x the interval (the in-flight window).
+- `-allow-from-targets`: every target address must be an IP literal; combines
+  with `-allow`.
+- `-metrics-user`: prefer env vars for credentials; Basic auth requires TLS or
+  `-metrics-allow-insecure`.
+- `-log-file`: logs carry topology, so the file is ACL'd to SYSTEM,
+  Administrators and the service account only; symlinked paths are refused.
+- `-hmac-coverage`: `full-frame` closes payload substitution; `header` is the
+  v0.7 interop escape hatch.
+- Targets file: JSON array of `{"name": "...", "address": "host:port"}` with
+  optional per-target `interval`/`timeout`. Max 1000 targets, 1 MB file. See
+  the [targets file guide](docs/targets-file.md).
 
-### Examples
-
-Client:
-
-```sh
-./link_ping_prometheus -mode=client -target="192.0.2.10:4000" -metrics="127.0.0.1:2112"
-```
-
-Client, multiple targets:
-
-```sh
-./link_ping_prometheus -mode=client -targets=targets.json -metrics="127.0.0.1:2112"
-```
-
-Server:
-
-```sh
-./link_ping_prometheus -mode=server -listen=":4000" -allow=192.0.2.11 -metrics="127.0.0.1:2112"
-```
-
-Both:
-
-```sh
-./link_ping_prometheus -mode=both -targets=targets.json -allow=192.0.2.11 -metrics="127.0.0.1:2112"
-```
-
-### Targets file
-
-A JSON array of `{"name": "...", "address": "host:port"}`, with optional
-per-target `interval`/`timeout` overrides (duration strings; absent or `0`
-uses the globals):
-
-```json
-[
-  {"name": "site-a", "address": "192.0.2.10:4000"},
-  {"name": "site-b", "address": "192.0.2.11:4000", "interval": "200ms", "timeout": "800ms"}
-]
-```
-
-Max 1000 targets, max file size 1 MB. The
-[targets file guide](docs/targets-file.md) covers the address syntax, hot
-reload and the one-file-for-a-whole-mesh pattern.
-
-## Metrics
+### Metrics
 
 `/metrics` (default port 2112) exposes the series below. Client-side series
 carry `{source, target, address}`; server-side series carry `{source, client}`;
@@ -253,8 +197,7 @@ shortest outage you want to read as 100% loss.
 Percentiles and loss are not precomputed: `rate()` and `histogram_quantile()`
 derive them over any window (1m, 1h, 24h). `link_rtt_seconds` uses
 explicit buckets `{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 3.0}`
-seconds, alongside
-the library's `promhttp_metric_handler_requests_*` counters.
+seconds, alongside the library's `promhttp_metric_handler_requests_*` counters.
 
 Notes:
 
@@ -263,10 +206,7 @@ Notes:
 - A probe is retired at the first tick after its RTO: with `-interval` <=
   `-timeout` an echo up to one interval late counts as latency, not loss.
 - Samples above the 3s bucket edge land in `+Inf` whenever the applied RTO or
-  `-timeout` exceeds 3s, or an echo runs up to one interval late. The 3s cap
-  bounds backoff growth, never the floor and never the configured seed:
-  `-timeout=10s` is honoured with `-adaptive` on (it raises the ceiling) as
-  well as off.
+  `-timeout` exceeds 3s, or an echo runs up to one interval late.
 - `link_mtu_probes_*` count per attempt (a failed size is retried once), so
   `sent` is a probe rate, not a rate of distinct sizes; never in the loss
   ratio or the balance.
@@ -276,25 +216,17 @@ Notes:
 - `link_up` also reads 0 in the dial-retry loop and after 3 consecutive send
   failures; one lost probe never flaps it.
 - `link_server_probes_received_total` includes MTU-sweep probes: subtract
-  `rate(link_mtu_probes_sent_total)` before reading a mismatch as wire loss,
-  and `rate(link_server_echo_errors_total)` before blaming the network.
-- Alert on `link_mtu_probes_lost_total / link_mtu_probes_sent_total` (e.g.
-  `> 0.2`), not on `> 0`: rising loss with healthy main probes is the PMTUD
-  blackhole signature — works small, fails big.
+  `rate(link_mtu_probes_sent_total)` before reading a mismatch as wire loss.
 - `link_server_probes_dropped_total` reasons: `allowlist`, `rate_ip`,
   `rate_global`, `size`, `magic`, `hmac`, `replay`, `dup`, `invalid_addr`,
-  `client_overflow`. `hmac`/`replay` separate secret or NTP misconfiguration
-  from true loss. Server caps: 2000 probes/s per client IP, 10000/s globally.
+  `client_overflow`. Server caps: 2000 probes/s per client IP, 10000/s globally.
 - CIDR-matched client series are TTL-evicted when idle and restart at 0, so
   `rate()` across the return sees a counter reset. `client_overflow` means
   more CIDR-allowlisted IPs than the 1024-series cap.
 - `link_server_unauth_hmac_frames_total` counts only the bare 32-byte frame:
   a secret-less 24-byte header plus exactly 8 payload bytes has the same
   shape, while anything longer is byte-for-byte a legitimate `-payload` probe
-  and is deliberately not counted. Such frames are echoed either way, so on a
-  `-payload` deployment the counter (and `LinkMonitorReflectorUnauthenticated`)
-  cannot see a half-configured pairing and the allowlist is the only reflector
-  control — verify both ends by configuration, not by metrics.
+  and is deliberately not counted.
 
 ## Prometheus and Grafana
 
