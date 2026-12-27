@@ -42,12 +42,18 @@ type Flags struct {
 	EchoSecret           *string
 	EchoSecretOld        *string
 	HMACCoverage         *string
+	ProbeEndpoint        *bool
+	ProbeIdleTTL         *time.Duration
+	ProbeMaxTargets      *int
+	ProbeAllow           *string
+	ProbeAllowRemote     *bool
+	ProbeWarmup          *time.Duration
 }
 
 // Register binds every CLI flag onto fs and returns the populated pointers.
 func Register(fs *flag.FlagSet) *Flags {
 	return &Flags{
-		Mode:                 fs.String("mode", "server", "Mode: server, client, both"),
+		Mode:                 fs.String("mode", "server", "Mode: server, client, both, probe"),
 		Listen:               fs.String("listen", ":4000", "Server: Listen address"),
 		Allow:                fs.String("allow", "", "Server: Comma-separated client IP allowlist (fail-closed: required in server/both mode)"),
 		AllowFromTargets:     fs.Bool("allow-from-targets", false, "Server: derive the fail-closed allowlist from the -targets file addresses and skip the target whose name matches -source, so one targets file serves every site of a mesh (client/both mode; every target address must be an IP literal - a DNS name is an error, because config load never resolves). Combines with -allow for extra CIDRs."),
@@ -79,6 +85,12 @@ func Register(fs *flag.FlagSet) *Flags {
 		EchoSecret:           fs.String("echo-secret", "", "Wire: HMAC secret for UDP echo authentication (env LINK_PING_ECHO_SECRET; mitigates reflector spoof when set on both client and server)"),
 		EchoSecretOld:        fs.String("echo-secret-old", "", "Wire: previous HMAC secret, still accepted by the SERVER during a zero-downtime rotation alongside -echo-secret (env LINK_PING_ECHO_SECRET_OLD; server side only)"),
 		HMACCoverage:         fs.String("hmac-coverage", "full-frame", "Wire: which frame bytes the client's HMAC tag covers when -echo-secret is set: 'full-frame' (default: header plus the -payload bytes, so a tampered payload or a payload riding a captured tag no longer authenticates; needs -payload > 0 to differ) or 'header' (the 24-byte header only — the v0.7 layout, byte-identical wire output; the escape hatch for probing through a v0.7 echo server while using -payload). The server side accepts both coverages whenever it has -echo-secret, so upgrading to ≥ v0.8 clears the one broken pairing (v0.7 server + full-frame client = payload probes read as loss)."),
+		ProbeEndpoint:        fs.Bool("probe-endpoint", false, "Enable on-demand /probe?target=...&protocol=icmp|udp endpoint with idle TTL eviction (auto-enabled in -mode=probe; loopback -metrics bind required by default)"),
+		ProbeIdleTTL:         fs.Duration("probe-idle-ttl", 5*time.Minute, "How long an on-demand /probe target keeps probing after its last scrape before stopping"),
+		ProbeMaxTargets:      fs.Int("probe-max-targets", 256, "Maximum concurrent on-demand /probe targets"),
+		ProbeAllow:           fs.String("probe-allow", "", "Optional comma-separated IP/CIDR allowlist restricting destinations /probe may target"),
+		ProbeAllowRemote:     fs.Bool("probe-allow-remote", false, "Allow /probe when -metrics is bound to a non-loopback address (requires -metrics-user/-metrics-pass and TLS)"),
+		ProbeWarmup:          fs.Duration("probe-warmup", 1*time.Second, "Max time the first /probe scrape of a new target waits for an initial echo before responding (0 disables)"),
 	}
 }
 

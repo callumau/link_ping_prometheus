@@ -103,7 +103,7 @@ func (s *supervisor) releaseStraggler(name string) {
 	case !wanted:
 		deleteTargetSeries(s.cfg.Source, r.tg)
 		s.cfg.Status.Remove(name)
-	case w.Address != r.tg.Address:
+	case w.Address != r.tg.Address || w.EffectiveProtocol() != r.tg.EffectiveProtocol():
 		deleteTargetSeries(s.cfg.Source, r.tg)
 	}
 }
@@ -145,7 +145,8 @@ func (s *supervisor) apply(targets []Target) {
 	var stops []stopping
 	for name, r := range s.live {
 		w, ok := want[name]
-		if ok && w.Address == r.tg.Address && w.Interval == r.tg.Interval && w.Timeout == r.tg.Timeout {
+		if ok && w.Address == r.tg.Address && w.Interval == r.tg.Interval && w.Timeout == r.tg.Timeout &&
+			w.EffectiveProtocol() == r.tg.EffectiveProtocol() {
 			continue
 		}
 		delete(s.live, name)
@@ -165,7 +166,7 @@ func (s *supervisor) apply(targets []Target) {
 		if _, straggler := s.stragglers[st.name]; straggler {
 			continue // releaseStraggler owns the purge
 		}
-		if st.r.tg.Address != st.want.Address {
+		if st.r.tg.Address != st.want.Address || st.r.tg.EffectiveProtocol() != st.want.EffectiveProtocol() {
 			deleteTargetSeries(s.cfg.Source, st.r.tg)
 			s.cfg.Status.Remove(st.name)
 		}

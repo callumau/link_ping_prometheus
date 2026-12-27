@@ -20,6 +20,9 @@ import (
 // maxConcurrentScrapes bounds simultaneous /metrics gathers; excess gets a 503.
 const maxConcurrentScrapes = 2
 
+// maxConcurrentProbes bounds simultaneous /probe requests; excess gets a 503.
+const maxConcurrentProbes = 32
+
 // maxHeaderBytes bounds the pre-auth header block: only Authorization matters
 // before the 401.
 const maxHeaderBytes = 16 << 10
@@ -133,8 +136,8 @@ func metricsHandlerFor(g prometheus.Gatherer, gzip bool) http.Handler {
 // readinessHandler answers /readyz: 200 when probing is possible, else 503.
 func readinessHandler(mode string, statusReg *prober.StatusRegistry) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Server-only mode has no targets and dies rather than limping: ready.
-		if mode != "server" && !statusReg.AnyReady() {
+		// Server-only and probe modes have no static targets: ready.
+		if mode != "server" && mode != "probe" && !statusReg.AnyReady() {
 			writePlainText(w, http.StatusServiceUnavailable, "not ready: no target has ever had a working socket\n")
 			return
 		}
@@ -192,6 +195,8 @@ type Config struct {
 	Gzip bool
 	// Mode is the run mode: server-only mode is ready by definition.
 	Mode string
+	// ProbeHandler serves the optional on-demand /probe endpoint.
+	ProbeHandler http.Handler
 }
 
 // Start binds cfg.Addr, wires the handlers and serves in a goroutine, returning
@@ -231,6 +236,9 @@ func Start(cfg Config) (*http.Server, <-chan struct{}, error) {
 	// /status is gated and capped like /metrics: the snapshot copies and sorts the
 	// registry, and the process snapshot does a STW ReadMemStats.
 	mx.Handle("/status", MetricsAuth(cfg.User, cfg.Pass, limitConcurrent(maxConcurrentScrapes, cfg.Status.Handler())))
+	if cfg.ProbeHandler != nil {
+		mx.Handle("/probe", MetricsAuth(cfg.User, cfg.Pass, limitConcurrent(maxConcurrentProbes, cfg.ProbeHandler)))
+	}
 	metricsSrv := &http.Server{
 		Handler: mx,
 		// net/http reports handshakes, accept errors and recovered panics to stderr,

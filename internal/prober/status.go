@@ -12,9 +12,10 @@ import (
 
 // TargetStatus is a live snapshot of one target's probe-loop state.
 type TargetStatus struct {
-	Name    string `json:"name"`
-	Address string `json:"address"`
-	LinkUp  bool   `json:"link_up"`
+	Name     string `json:"name"`
+	Address  string `json:"address"`
+	Protocol string `json:"protocol,omitempty"`
+	LinkUp   bool   `json:"link_up"`
 	// SendFailures is the current consecutive write-failure streak.
 	SendFailures      int     `json:"send_failures"`
 	Pending           int     `json:"probes_inflight"`

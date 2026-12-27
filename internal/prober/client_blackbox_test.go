@@ -125,7 +125,6 @@ func TestAccuracy_PacketLoss(t *testing.T) {
 	runClientFor(ctx, cfg, time.Duration(totalPackets+2)*50*time.Millisecond)
 	cancel()
 
-
 	time.Sleep(200 * time.Millisecond)
 
 	endSent := getCounterValue(prober.ProbesSent, targetName, addr)
@@ -782,7 +781,6 @@ func TestRobustness_DuplicateStormBalance(t *testing.T) {
 // across every reconnect, and probes keep flowing to a healthy target.
 func TestReconnect_KeepsProbingAndBalance(t *testing.T) {
 	prober.InitMetrics()
-
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

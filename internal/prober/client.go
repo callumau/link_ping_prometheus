@@ -87,15 +87,28 @@ type probeLoopState struct {
 	rtoNs atomic.Int64
 }
 
-// probeTarget runs the UDP probe loop for one target until ctx is cancelled.
+// probeTarget runs the probe loop for one target until ctx is cancelled.
 // Datagrams into a dead link time out naturally, so loss reads ~100% in an outage.
 func probeTarget(ctx context.Context, t Target, cfg Config) {
+	m := newTargetMetrics(cfg.Source, t)
+	m.status = cfg.Status
+	probeTargetWithMetrics(ctx, t, cfg, m, nil)
+}
+
+// probeTargetWithMetrics runs the probe loop using caller-supplied metric
+// handles. onFirstEcho, when non-nil, is invoked once when the first echo (or
+// corrupted echo) arrives.
+func probeTargetWithMetrics(ctx context.Context, t Target, cfg Config, m targetMetrics, onFirstEcho func()) {
 	cfg.BaseInterval, cfg.BaseTimeout = t.EffectiveTiming(cfg)
 	logger := slog.With("target", t.Name, "address", t.Address)
 	stats := NewAdaptiveStats(cfg.BaseTimeout)
-	m := newTargetMetrics(cfg.Source, t)
-	m.status = cfg.Status
 	state := &probeLoopState{}
+	isICMP := t.EffectiveProtocol() == ProtocolICMP
+	if isICMP {
+		// ICMP echo has no HMAC tag and the MTU sweep is UDP-only for now.
+		cfg.EchoSecret = ""
+		cfg.MTUSweep = 0
+	}
 	if cfg.MTUSweep > 0 {
 		// Own socket and counters, so MTU probing stays outside the loss balance. The
 		// deferred join waits for the sweep; mtuReadArm bounds it.
@@ -113,14 +126,23 @@ func probeTarget(ctx context.Context, t Target, cfg Config) {
 
 	m.linkUp.Set(0)
 	for {
-		conn, err := dialUDP(ctx, "udp", t.Address)
+		var (
+			conn net.Conn
+			err  error
+		)
+		dialAddr := t.effectiveDialAddress()
+		if isICMP {
+			conn, err = dialICMP(ctx, dialAddr)
+		} else {
+			conn, err = dialUDP(ctx, "udp", dialAddr)
+		}
 		if err != nil {
 			// Dial covers DNS resolution, so retry rather than strand the target.
 			// Probing is impossible here, so link_up must read 0.
 			m.internalDialRetry.Inc()
 			if !retryProbeLoop(ctx, m, state, stats, true, func() {
 				if dialLog.allow(time.Now()) {
-					logger.Error("Failed to open UDP socket; retrying", "err", err)
+					logger.Error("Failed to open probe socket; retrying", "protocol", string(t.EffectiveProtocol()), "err", err)
 				}
 			}) {
 				return
@@ -141,7 +163,7 @@ func probeTarget(ctx context.Context, t Target, cfg Config) {
 
 		// The echo loop recovers panics: per-event corruption, not a link condition,
 		// so the target keeps probing. RTO state and jitter survive.
-		err = newEchoLoop(ctx, conn, cfg, stats, m, state, logger).run()
+		err = newEchoLoop(ctx, conn, cfg, stats, m, state, logger, onFirstEcho).run()
 		if err == nil || ctx.Err() != nil {
 			return // clean context cancellation
 		}
@@ -154,7 +176,7 @@ func probeTarget(ctx context.Context, t Target, cfg Config) {
 			// handleReaderDead already dropped link_up if warranted.
 			if !retryProbeLoop(ctx, m, state, stats, false, func() {
 				if dialLog.allow(time.Now()) {
-					logger.Error("UDP reader stopped; re-dialing socket")
+					logger.Error("Probe reader stopped; re-dialing socket", "protocol", string(t.EffectiveProtocol()))
 				}
 			}) {
 				return
@@ -216,6 +238,8 @@ type echoLoop struct {
 	buf              []byte
 	started          time.Time
 	expectedSize     int
+	onFirstEcho      func()
+	firstEchoSeen    bool
 }
 
 func newEchoLoop(
@@ -226,11 +250,16 @@ func newEchoLoop(
 	m targetMetrics,
 	state *probeLoopState,
 	logger *slog.Logger,
+	onFirstEcho ...func(),
 ) *echoLoop {
 	expectedSize := probeHeaderSize(cfg.EchoSecret) + cfg.Payload
 	var mac *probeMACer
 	if cfg.EchoSecret != "" {
 		mac = newProbeMACer(cfg.EchoSecret)
+	}
+	var firstEcho func()
+	if len(onFirstEcho) > 0 {
+		firstEcho = onFirstEcho[0]
 	}
 	return &echoLoop{
 		ctx:          ctx,
@@ -249,6 +278,7 @@ func newEchoLoop(
 		buf:          make([]byte, expectedSize),
 		started:      time.Now(),
 		expectedSize: expectedSize,
+		onFirstEcho:  firstEcho,
 	}
 }
 
@@ -398,6 +428,10 @@ func (l *echoLoop) markEchoReceived(recvAt time.Time) {
 		l.state.linkUp = true
 	}
 	l.state.lastEcho = recvAt
+	if l.onFirstEcho != nil && !l.firstEchoSeen {
+		l.firstEchoSeen = true
+		l.onFirstEcho()
+	}
 }
 
 func (l *echoLoop) sweepTimeouts(now time.Time, timeout time.Duration) {

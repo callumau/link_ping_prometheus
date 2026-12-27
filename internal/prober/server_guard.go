@@ -62,6 +62,10 @@ func ParseAllowlist(s string) (*Allowlist, error) {
 func AllowEntriesFromTargets(targets []Target) (string, error) {
 	entries := make([]string, 0, len(targets))
 	for _, t := range targets {
+		if t.EffectiveProtocol() == ProtocolICMP {
+			// ICMP targets are agentless hosts, not UDP echo clients.
+			continue
+		}
 		host, _, err := net.SplitHostPort(t.Address)
 		if err != nil {
 			return "", fmt.Errorf("target %q: %w", t.Name, err)

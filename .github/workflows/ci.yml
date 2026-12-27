@@ -81,8 +81,10 @@ jobs:
         run: |
           python3 -m venv .venv-ansible
           .venv-ansible/bin/pip -q install 'ansible-core==2.17.6'
+          # Install ansible.windows 3.8.0 directly from GitHub (SHA-pinned) so
+          # CI does not depend on galaxy.ansible.com availability.
           .venv-ansible/bin/ansible-galaxy collection install \
-            ansible.windows:3.8.0
+            'git+https://github.com/ansible-collections/ansible.windows.git,ff0ac96011ee196742901f34c0dd134acddbe89a'
           for pb in deploy/ansible/playbook.yml deploy/ansible/mesh.yml; do
             .venv-ansible/bin/ansible-playbook --syntax-check "$pb"
           done
@@ -320,3 +322,16 @@ jobs:
           LPP_E2E_WINDOWS_INSTALL: "1"
           LPP_E2E_WINDOWS: "1"
         run: go test -count=1 -race -timeout 30m -v ./...
+
+      # Verify the native WiX v4 MSI compiles on Windows. Pinned to 4.0.6
+      # like the release workflow so a WXS schema regression fails CI, not
+      # the release.
+      - name: Build Windows MSI (WiX v4)
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:USERPROFILE\.dotnet\tools;$env:PATH"
+          dotnet tool install --global wix --version 4.0.6
+          wix --version
+          wix extension add -g WixToolset.Util.wixext/4.0.6
+          go build -o link_ping_prometheus.exe .
+          wix build installer/windows/wix/link_ping_prometheus.wxs -ext WixToolset.Util.wixext -arch x64 -d Version=0.0.1 -d BinaryPath=link_ping_prometheus.exe -o link_ping_prometheus.msi

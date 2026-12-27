@@ -6,13 +6,45 @@ import (
 	"link_ping_prometheus/internal/httpserver"
 	"link_ping_prometheus/internal/prober"
 	"log/slog"
+	"net"
 	"os"
 	"slices"
 	"strings"
+	"time"
 )
 
 func MeshAllowFromTargets() bool {
-	return *Default.AllowFromTargets && *Default.Mode != "client"
+	return *Default.AllowFromTargets && *Default.Mode != "client" && *Default.Mode != "probe"
+}
+
+// ProbeEndpointEnabled reports whether the on-demand /probe endpoint is active:
+// either -mode=probe or -probe-endpoint set explicitly.
+func ProbeEndpointEnabled() bool {
+	return *Default.Mode == "probe" || *Default.ProbeEndpoint
+}
+
+// IsLoopbackBind reports whether addr binds only a loopback host (127.0.0.1,
+// ::1, or localhost). Empty hosts, wildcards, and non-loopback addresses are
+// false.
+func IsLoopbackBind(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil || host == "" {
+		return false
+	}
+	if strings.EqualFold(host, "localhost") {
+		ips, err := net.LookupIP(host)
+		if err != nil || len(ips) == 0 {
+			return false
+		}
+		for _, ip := range ips {
+			if !ip.IsLoopback() {
+				return false
+			}
+		}
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // ResolveEchoSecret returns the echo HMAC secret from flag or env.
@@ -53,6 +85,28 @@ func WarnIgnoredFlags(mode string) {
 		}
 		if *Default.Targets != "" && *Default.Target != "" {
 			slog.Warn("-targets and -target are both set: -targets wins, -target is ignored")
+		}
+	case "probe":
+		if ResolveEchoSecretOld() != "" {
+			slog.Warn("-echo-secret-old set but ignored in probe mode: the old secret is only accepted by the echo server (server/both mode)")
+		}
+		if *Default.Allow != "" {
+			slog.Warn("-allow set but ignored in probe mode: the allowlist only applies to the echo server (server/both mode)")
+		}
+		if *Default.AllowFromTargets {
+			slog.Warn("-allow-from-targets set but ignored in probe mode: the derived allowlist only applies to the echo server")
+		}
+		if FlagWasSet("listen") {
+			slog.Warn("-listen set but ignored in probe mode: the listen address only applies to the echo server (server/both mode)")
+		}
+		if *Default.Target != "" {
+			slog.Warn("-target set but ignored in probe mode: targets are supplied per request to /probe")
+		}
+		if *Default.Targets != "" {
+			slog.Warn("-targets set but ignored in probe mode: targets are supplied per request to /probe")
+		}
+		if FlagWasSet("targets-reload-interval") || *Default.TargetsReload != 0 {
+			slog.Warn("-targets-reload-interval set but ignored in probe mode: targets are supplied per request to /probe")
 		}
 	case "both":
 		if *Default.Targets != "" && *Default.Target != "" {
@@ -181,17 +235,19 @@ func warnShadowedAndWeakenedConfig(sf StartupFlags) {
 // -targets; failures abort before any server starts.
 func BuildProberConfig() (prober.Config, error) {
 	var targets []prober.Target
-	if *Default.Targets != "" {
-		var err error
-		targets, err = prober.LoadTargets(*Default.Targets)
-		if err != nil {
-			return prober.Config{}, fmt.Errorf("load targets: %w", err)
+	if *Default.Mode != "probe" {
+		if *Default.Targets != "" {
+			var err error
+			targets, err = prober.LoadTargets(*Default.Targets)
+			if err != nil {
+				return prober.Config{}, fmt.Errorf("load targets: %w", err)
+			}
+		} else if *Default.Target != "" {
+			if err := prober.ValidateTarget(*Default.Target); err != nil {
+				return prober.Config{}, fmt.Errorf("invalid target: %w", err)
+			}
+			targets = []prober.Target{{Name: "default", Address: *Default.Target}}
 		}
-	} else if *Default.Target != "" {
-		if err := prober.ValidateTarget(*Default.Target); err != nil {
-			return prober.Config{}, fmt.Errorf("invalid target: %w", err)
-		}
-		targets = []prober.Target{{Name: "default", Address: *Default.Target}}
 	}
 	source, err := ResolveSource()
 	if err != nil {
@@ -206,6 +262,7 @@ func BuildProberConfig() (prober.Config, error) {
 	cfg := prober.Config{
 		Source:            source,
 		Targets:           targets,
+		AllowEmptyTargets: *Default.Mode == "probe" || (*Default.Mode == "server" && ProbeEndpointEnabled()),
 		SkipSelf:          skipSelf,
 		Adaptive:          *Default.Adaptive,
 		BaseInterval:      *Default.BaseInterval,
@@ -261,13 +318,14 @@ type StartupFlags struct {
 	EchoSecret, EchoSecretOld string
 	MetricsUser, MetricsPass  string
 	MetricsCert, MetricsKey   string
+	ProbeAllow                *prober.Allowlist
 }
 
 // CheckStartupFlags validates mode, auth and TLS before binding or registering.
 func CheckStartupFlags() (StartupFlags, error) {
 	// A bad -mode should never open ports or start servers.
 	switch mode := *Default.Mode; mode {
-	case "server", "client", "both":
+	case "server", "client", "both", "probe":
 	default:
 		return StartupFlags{}, fmt.Errorf("unknown mode: %s", mode)
 	}
@@ -301,13 +359,45 @@ func CheckStartupFlags() (StartupFlags, error) {
 	if user != "" && sf.MetricsCert == "" && !*Default.MetricsAllowInsecure {
 		return StartupFlags{}, errors.New("metrics basic auth requires TLS (-metrics-tls-cert/-key) or -metrics-allow-insecure to allow plaintext")
 	}
+	if ProbeEndpointEnabled() {
+		if *Default.ProbeIdleTTL < 100*time.Millisecond {
+			return StartupFlags{}, fmt.Errorf("-probe-idle-ttl must be at least 100ms, got %v", *Default.ProbeIdleTTL)
+		}
+		if *Default.ProbeMaxTargets < 1 || *Default.ProbeMaxTargets > prober.MaxTargetsCount {
+			return StartupFlags{}, fmt.Errorf("-probe-max-targets must be between 1 and %d, got %d", prober.MaxTargetsCount, *Default.ProbeMaxTargets)
+		}
+		if *Default.ProbeWarmup < 0 || *Default.ProbeWarmup > 10*time.Second {
+			return StartupFlags{}, fmt.Errorf("-probe-warmup must be between 0 and 10s, got %v", *Default.ProbeWarmup)
+		}
+		if *Default.ProbeWarmup > 0 && *Default.ProbeWarmup >= *Default.ProbeIdleTTL {
+			return StartupFlags{}, fmt.Errorf("-probe-warmup (%v) must be less than -probe-idle-ttl (%v)", *Default.ProbeWarmup, *Default.ProbeIdleTTL)
+		}
+		if *Default.ProbeAllow != "" {
+			allow, err := prober.ParseAllowlist(*Default.ProbeAllow)
+			if err != nil {
+				return StartupFlags{}, fmt.Errorf("invalid -probe-allow: %w", err)
+			}
+			if allow.Len() == 0 {
+				return StartupFlags{}, errors.New("-probe-allow is set but contains no valid IP or CIDR entries")
+			}
+			sf.ProbeAllow = allow
+		}
+		if !IsLoopbackBind(*Default.Metrics) {
+			if !*Default.ProbeAllowRemote {
+				return StartupFlags{}, fmt.Errorf("/probe endpoint is restricted to loopback -metrics addresses by default (got %q); bind -metrics to 127.0.0.1:<port> or [::1]:<port>, or pass -probe-allow-remote with -metrics-user/-metrics-pass and TLS", *Default.Metrics)
+			}
+			if sf.MetricsUser == "" || sf.MetricsCert == "" {
+				return StartupFlags{}, errors.New("-probe-allow-remote requires metrics Basic auth (-metrics-user/-metrics-pass) and TLS (-metrics-tls-cert/-metrics-tls-key)")
+			}
+		}
+	}
 	return sf, nil
 }
 
 // ResolveAllowlist resolves the fail-closed allowlist: -allow plus, in mesh mode,
 // the peers derived from the targets file.
 func ResolveAllowlist(mode string, cfg prober.Config) (*prober.Allowlist, error) {
-	if mode == "client" {
+	if mode == "client" || mode == "probe" {
 		// No echo responder here: -allow is never parsed.
 		return prober.ParseAllowlist("")
 	}

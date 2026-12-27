@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
 )
 
 // cancelOnReadConn cancels the sweep's context on the first Read and then
@@ -232,4 +234,88 @@ func TestMTUSweep_PanicIsolated(t *testing.T) {
 	if after != before+1 {
 		t.Fatalf("internal panic counter = %v, want %v", after, before+1)
 	}
+}
+
+// TestMTUSweep_DialsPinnedAddress pins that both the main probe loop and the
+// MTU sweep dial Target.effectiveDialAddress() (the allowlist-pinned IP from
+// /probe) rather than Target.Address, so neither path can DNS-rebind.
+func TestMTUSweep_DialsPinnedAddress(t *testing.T) {
+	const want = "192.0.2.10:4000"
+	tg := Target{
+		Name:        "pinned_target",
+		Address:     "label.invalid:4000",
+		dialAddress: want,
+	}
+
+	t.Run("main probe loop", func(t *testing.T) {
+		oldDial := dialUDP
+		t.Cleanup(func() { dialUDP = oldDial })
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		dialed := make(chan string, 1)
+		dialUDP = func(_ context.Context, _, address string) (net.Conn, error) {
+			select {
+			case dialed <- address:
+			default:
+			}
+			cancel()
+			return nil, os.ErrClosed
+		}
+		m := newIsolatedTargetMetrics(prometheus.NewRegistry(), "test", tg)
+		cfg := Config{Source: "test", BaseInterval: 100 * time.Millisecond, BaseTimeout: time.Second}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			probeTargetWithMetrics(ctx, tg, cfg, m, nil)
+		}()
+		select {
+		case got := <-dialed:
+			if got != want {
+				t.Fatalf("main loop dialed %q, want pinned %q", got, want)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("main loop never dialed")
+		}
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("main loop did not stop")
+		}
+	})
+
+	t.Run("mtu sweep", func(t *testing.T) {
+		oldDial := dialUDP
+		t.Cleanup(func() { dialUDP = oldDial })
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		dialed := make(chan string, 1)
+		dialUDP = func(_ context.Context, _, address string) (net.Conn, error) {
+			select {
+			case dialed <- address:
+			default:
+			}
+			cancel()
+			return nil, os.ErrClosed
+		}
+		m := newIsolatedTargetMetrics(prometheus.NewRegistry(), "test", tg)
+		cfg := Config{Source: "test", BaseTimeout: time.Second, MTUSweep: time.Minute}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			runMTUSweep(ctx, tg, cfg, m, &probeLoopState{}, slog.Default())
+		}()
+		select {
+		case got := <-dialed:
+			if got != want {
+				t.Fatalf("MTU sweep dialed %q, want pinned %q", got, want)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("MTU sweep never dialed")
+		}
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("MTU sweep did not stop")
+		}
+	})
 }

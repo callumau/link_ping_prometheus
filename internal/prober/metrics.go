@@ -106,6 +106,10 @@ var (
 		Name: "link_ping_build_info",
 		Help: "Build information; value is always 1 and the version label holds the build version (git tag for releases, UTC timestamp to the minute for dev builds).",
 	}, []string{"version"})
+	TargetInfo = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "link_target_info",
+		Help: "Target metadata (value is always 1); labels identify the probe protocol (udp or icmp).",
+	}, []string{"source", "target", "address", "protocol"})
 )
 
 var registerOnce sync.Once
@@ -119,7 +123,7 @@ func InitMetrics() {
 			MTUProbesSent, MTUProbesLost, PathMTUBytes,
 			RTTSeconds, JitterSeconds, LinkUp, RTOEstimate, SRTTSeconds,
 			ServerProbesReceived, ServerProbesDropped, ServerEchoErrors, ServerClockSkew, ServerUnauthHMACFrames,
-			MetricsAuthFailures, BuildInfo,
+			MetricsAuthFailures, BuildInfo, TargetInfo,
 		)
 	})
 }

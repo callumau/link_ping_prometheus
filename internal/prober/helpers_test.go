@@ -134,13 +134,21 @@ func wbRealEchoServer(t *testing.T, ctx context.Context, secret string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	serverCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
 	go func() {
-		<-ctx.Done()
+		<-serverCtx.Done()
 		pc.Close()
 	}()
 	go func() {
-		ServePacketConn(ctx, pc, "test", allowed, secret)
+		defer close(done)
+		ServePacketConn(serverCtx, pc, "test", allowed, secret)
 	}()
+	t.Cleanup(func() {
+		cancel()
+		pc.Close()
+		<-done
+	})
 	return pc.LocalAddr().String()
 }
 
