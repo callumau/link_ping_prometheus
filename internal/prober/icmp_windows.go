@@ -223,7 +223,13 @@ func (c *windowsICMPConn) send(payload []byte, timeoutMs uint32) {
 		}
 		h = r1
 	}
-	defer func() { _, _, _ = procIcmpCloseHandle.Call(h) }()
+	closeHandle := func() {
+		if h != 0 {
+			_, _, _ = procIcmpCloseHandle.Call(h)
+			h = 0
+		}
+	}
+	defer closeHandle()
 
 	ev, evErr := windows.CreateEvent(nil, 1, 0, nil)
 	if evErr != nil {
@@ -261,7 +267,10 @@ func (c *windowsICMPConn) send(payload []byte, timeoutMs uint32) {
 					uintptr(replySize),
 				)
 			} else {
-				_ = windows.CancelIoEx(windows.Handle(h), nil)
+				// IcmpSendEcho2 does not take an OVERLAPPED struct, so CancelIoEx
+				// does not abort it; closing the dedicated ICMP handle cancels the
+				// pending request and signals ev. Keep buffers alive until ev fires.
+				closeHandle()
 				_, _ = windows.WaitForSingleObject(ev, windows.INFINITE)
 				runtime.KeepAlive(payload)
 				runtime.KeepAlive(replyBuf)
@@ -327,7 +336,10 @@ func (c *windowsICMPConn) send(payload []byte, timeoutMs uint32) {
 				uintptr(replySize),
 			)
 		} else {
-			_ = windows.CancelIoEx(windows.Handle(h), nil)
+			// Icmp6SendEcho2 does not take an OVERLAPPED struct, so CancelIoEx
+			// does not abort it; closing the dedicated ICMP handle cancels the
+			// pending request and signals ev. Keep buffers alive until ev fires.
+			closeHandle()
 			_, _ = windows.WaitForSingleObject(ev, windows.INFINITE)
 			runtime.KeepAlive(payload)
 			runtime.KeepAlive(replyBuf)
