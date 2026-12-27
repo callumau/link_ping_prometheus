@@ -128,17 +128,11 @@ func platformDialICMP(ctx context.Context, host string) (net.Conn, error) {
 	}
 	_, _, _ = procIcmpCloseHandle.Call(smoke)
 
-	closeEv, evErr := windows.CreateEvent(nil, 1, 0, nil)
-	if evErr != nil {
-		return nil, fmt.Errorf("CreateEvent: %w", evErr)
-	}
-
 	c := &windowsICMPConn{
 		isV6:     isV6,
 		remote:   &net.IPAddr{IP: ip, Zone: chosen.Zone},
 		replyCh:  make(chan []byte, maxPendingWindow),
 		closed:   make(chan struct{}),
-		closeEv:  closeEv,
 		readWake: make(chan struct{}),
 		writeSem: make(chan struct{}, windowsICMPMaxInFlight),
 	}
@@ -150,7 +144,6 @@ func platformDialICMP(ctx context.Context, host string) (net.Conn, error) {
 		if chosen.Zone != "" {
 			idx, zerr := zoneID(chosen.Zone)
 			if zerr != nil {
-				_ = windows.CloseHandle(closeEv)
 				return nil, zerr
 			}
 			c.ip6.ScopeID = idx
@@ -166,12 +159,10 @@ type windowsICMPConn struct {
 	remote  *net.IPAddr
 	replyCh chan []byte
 	closed  chan struct{}
-	closeEv windows.Handle
 
 	stateMu   sync.Mutex
 	closeOnce sync.Once
 	writeSem  chan struct{}
-	wg        sync.WaitGroup
 
 	readWakeMu sync.Mutex
 	readWake   chan struct{}
@@ -200,7 +191,6 @@ func (c *windowsICMPConn) writeTimeoutMs() uint32 {
 }
 
 func (c *windowsICMPConn) send(payload []byte, timeoutMs uint32) {
-	defer c.wg.Done()
 	defer func() { <-c.writeSem }()
 
 	select {
@@ -260,22 +250,12 @@ func (c *windowsICMPConn) send(payload []byte, timeoutMs uint32) {
 		)
 		var n uintptr
 		if r1 == 0 && errors.Is(callErr, windows.ERROR_IO_PENDING) {
-			waitRes, _ := windows.WaitForMultipleObjects([]windows.Handle{ev, c.closeEv}, false, timeoutMs)
+			waitRes, _ := windows.WaitForSingleObject(ev, windows.INFINITE)
 			if waitRes == windows.WAIT_OBJECT_0 {
 				n, _, _ = procIcmpParseReplies.Call(
 					uintptr(unsafe.Pointer(&replyBuf[0])),
 					uintptr(replySize),
 				)
-			} else {
-				// IcmpSendEcho2 does not take an OVERLAPPED struct, so CancelIoEx
-				// does not abort it; closing the dedicated ICMP handle cancels the
-				// pending request and signals ev. Keep buffers alive until ev fires.
-				closeHandle()
-				_, _ = windows.WaitForSingleObject(ev, windows.INFINITE)
-				runtime.KeepAlive(payload)
-				runtime.KeepAlive(replyBuf)
-				runtime.KeepAlive(c)
-				return
 			}
 		} else if r1 > 0 {
 			n, _, _ = procIcmpParseReplies.Call(
@@ -329,24 +309,12 @@ func (c *windowsICMPConn) send(payload []byte, timeoutMs uint32) {
 	)
 	var n uintptr
 	if r1 == 0 && errors.Is(callErr, windows.ERROR_IO_PENDING) {
-		waitRes, _ := windows.WaitForMultipleObjects([]windows.Handle{ev, c.closeEv}, false, timeoutMs)
+		waitRes, _ := windows.WaitForSingleObject(ev, windows.INFINITE)
 		if waitRes == windows.WAIT_OBJECT_0 {
 			n, _, _ = procIcmp6ParseReplies.Call(
 				uintptr(unsafe.Pointer(&replyBuf[0])),
 				uintptr(replySize),
 			)
-		} else {
-			// Icmp6SendEcho2 does not take an OVERLAPPED struct, so CancelIoEx
-			// does not abort it; closing the dedicated ICMP handle cancels the
-			// pending request and signals ev. Keep buffers alive until ev fires.
-			closeHandle()
-			_, _ = windows.WaitForSingleObject(ev, windows.INFINITE)
-			runtime.KeepAlive(payload)
-			runtime.KeepAlive(replyBuf)
-			runtime.KeepAlive(&src)
-			runtime.KeepAlive(&dst)
-			runtime.KeepAlive(c)
-			return
 		}
 	} else if r1 > 0 {
 		n, _, _ = procIcmp6ParseReplies.Call(
@@ -426,7 +394,6 @@ func (c *windowsICMPConn) Write(b []byte) (int, error) {
 		return 0, net.ErrClosed
 	default:
 	}
-	c.wg.Add(1)
 	c.stateMu.Unlock()
 
 	timeoutMs := c.writeTimeoutMs()
@@ -482,9 +449,6 @@ func (c *windowsICMPConn) Close() error {
 		c.stateMu.Lock()
 		close(c.closed)
 		c.stateMu.Unlock()
-		_ = windows.SetEvent(c.closeEv)
-		c.wg.Wait()
-		_ = windows.CloseHandle(c.closeEv)
 	})
 	return nil
 }
