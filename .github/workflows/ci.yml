@@ -81,8 +81,10 @@ jobs:
         run: |
           python3 -m venv .venv-ansible
           .venv-ansible/bin/pip -q install 'ansible-core==2.17.6'
+          # Install ansible.windows 3.8.0 directly from GitHub (SHA-pinned) so
+          # CI does not depend on galaxy.ansible.com availability.
           .venv-ansible/bin/ansible-galaxy collection install \
-            ansible.windows:3.8.0
+            'git+https://github.com/ansible-collections/ansible.windows.git,ff0ac96011ee196742901f34c0dd134acddbe89a'
           for pb in deploy/ansible/playbook.yml deploy/ansible/mesh.yml; do
             .venv-ansible/bin/ansible-playbook --syntax-check "$pb"
           done
