@@ -36,6 +36,17 @@ LINK_PING_ECHO_SECRET="change-me-at-least-16-chars" \
 
 You can also add `-probe-endpoint` to `-mode=client` or `-mode=both` (on `127.0.0.1:2112`) to run static UDP targets and on-demand ICMP `/probe` side by side.
 
+## Compared to `blackbox_exporter` ICMP
+
+| Capability | `blackbox_exporter` (ICMP) | `link_ping_prometheus` (`/probe` & static) |
+| --- | --- | --- |
+| **Probing model** | Single echo per scrape (misses micro-outages between scrapes) | **Continuous** background loop (default 500ms) per target, even in `/probe` mode |
+| **Packet loss** | Binary `probe_success` (0 or 1 at scrape time) | True loss ratio (`timed_out / sent`) across every probe in the scrape window |
+| **Latency & jitter** | Single point-in-time `probe_duration_seconds` | Full `link_rtt_seconds` histogram + RFC 3550 smoothed jitter (`link_jitter_seconds`) |
+| **Timeout handling** | Fixed timeout per scrape | Adaptive RFC 6298 RTO that tracks each link's RTT |
+| **Windows deployment** | Manual binary / NSSM setup | Native `.msi` installer (hardened Windows service, `IcmpSendEcho2` API — no raw sockets) |
+| **Two-ended extras** | N/A | Optional UDP echo mode with HMAC-SHA256 auth, payload integrity, and path MTU sweep |
+
 ## Installation
 
 | Platform | How to install | Guide |
