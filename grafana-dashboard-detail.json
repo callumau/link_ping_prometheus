@@ -1,0 +1,1686 @@
+{
+  "apiVersion": "dashboard.grafana.app/v2",
+  "kind": "Dashboard",
+  "metadata": {
+    "name": "link-monitor-detail"
+  },
+  "spec": {
+    "title": "Link Monitor \u2014 Link Detail",
+    "description": "Single-link drilldown dashboard for link_ping_prometheus (UDP and ICMP).",
+    "editable": true,
+    "cursorSync": "Crosshair",
+    "annotations": [
+      {
+        "kind": "AnnotationQuery",
+        "spec": {
+          "builtIn": true,
+          "enable": true,
+          "hide": true,
+          "iconColor": "rgba(0, 211, 255, 1)",
+          "name": "Annotations & Alerts",
+          "query": {
+            "group": "grafana",
+            "kind": "DataQuery",
+            "spec": {},
+            "version": "v0"
+          }
+        }
+      },
+      {
+        "kind": "AnnotationQuery",
+        "spec": {
+          "builtIn": false,
+          "enable": true,
+          "hide": true,
+          "iconColor": "red",
+          "name": "Link Down",
+          "legacyOptions": {
+            "titleFormat": "{{target}} DOWN",
+            "textFormat": "{{source}} \u2192 {{target}} ({{address}}, {{protocol}}) went down (>=95% loss)",
+            "tagKeys": "source,target,protocol"
+          },
+          "query": {
+            "group": "prometheus",
+            "kind": "DataQuery",
+            "spec": {
+              "editorMode": "code",
+              "expr": "((((min_over_time(link_up{source=~\"${source:regex}\", target=~\"${target:regex}\"}[$__interval]) == 0) + 1) and (min_over_time(link_up{source=~\"${source:regex}\", target=~\"${target:regex}\"}[$__interval] offset $__interval) == 1)) and ((100 * rate(link_probes_timed_out_total{source=~\"${source:regex}\", target=~\"${target:regex}\"}[5m]) / rate(link_probes_sent_total{source=~\"${source:regex}\", target=~\"${target:regex}\"}[5m])) >= 95)) * on(source, target, address) group_left(protocol) link_target_info",
+              "instant": false,
+              "range": true
+            },
+            "version": "v0"
+          }
+        }
+      },
+      {
+        "kind": "AnnotationQuery",
+        "spec": {
+          "builtIn": false,
+          "enable": true,
+          "hide": true,
+          "iconColor": "orange",
+          "name": "Link Degraded",
+          "legacyOptions": {
+            "titleFormat": "{{target}} DEGRADED",
+            "textFormat": "{{source}} \u2192 {{target}} ({{address}}, {{protocol}}) degraded (heavy loss / flap)",
+            "tagKeys": "source,target,protocol"
+          },
+          "query": {
+            "group": "prometheus",
+            "kind": "DataQuery",
+            "spec": {
+              "editorMode": "code",
+              "expr": "((((min_over_time(link_up{source=~\"${source:regex}\", target=~\"${target:regex}\"}[$__interval]) == 0) + 1) and (min_over_time(link_up{source=~\"${source:regex}\", target=~\"${target:regex}\"}[$__interval] offset $__interval) == 1)) and ((100 * rate(link_probes_timed_out_total{source=~\"${source:regex}\", target=~\"${target:regex}\"}[5m]) / rate(link_probes_sent_total{source=~\"${source:regex}\", target=~\"${target:regex}\"}[5m])) < 95)) * on(source, target, address) group_left(protocol) link_target_info",
+              "instant": false,
+              "range": true
+            },
+            "version": "v0"
+          }
+        }
+      },
+      {
+        "kind": "AnnotationQuery",
+        "spec": {
+          "builtIn": false,
+          "enable": true,
+          "hide": true,
+          "iconColor": "green",
+          "name": "Link Recovered",
+          "legacyOptions": {
+            "titleFormat": "{{target}} UP",
+            "textFormat": "{{source}} \u2192 {{target}} ({{address}}, {{protocol}}) recovered",
+            "tagKeys": "source,target,protocol"
+          },
+          "query": {
+            "group": "prometheus",
+            "kind": "DataQuery",
+            "spec": {
+              "editorMode": "code",
+              "expr": "((min_over_time(link_up{source=~\"${source:regex}\", target=~\"${target:regex}\"}[$__interval]) == 1) and (min_over_time(link_up{source=~\"${source:regex}\", target=~\"${target:regex}\"}[$__interval] offset $__interval) == 0)) * on(source, target, address) group_left(protocol) link_target_info",
+              "instant": false,
+              "range": true
+            },
+            "version": "v0"
+          }
+        }
+      }
+    ],
+    "tags": [
+      "link-monitor",
+      "network",
+      "drilldown"
+    ],
+    "timeSettings": {
+      "from": "now-6h",
+      "to": "now",
+      "timezone": "browser"
+    },
+    "links": [
+      {
+        "title": "\u2190 Back to Fleet Overview",
+        "type": "link",
+        "url": "/d/link-monitor-fleet?${__url_time_range}",
+        "keepTime": true,
+        "includeVars": false
+      }
+    ],
+    "variables": [
+      {
+        "kind": "QueryVariable",
+        "spec": {
+          "name": "source",
+          "label": "Source",
+          "hide": "dontHide",
+          "multi": false,
+          "includeAll": false,
+          "allValue": "",
+          "refresh": "onDashboardLoad",
+          "sort": "alphabeticalAsc",
+          "skipUrlSync": false,
+          "allowCustomValue": true,
+          "current": {
+            "text": "",
+            "value": ""
+          },
+          "options": [],
+          "query": {
+            "group": "prometheus",
+            "kind": "DataQuery",
+            "version": "v0",
+            "spec": {
+              "qryType": 1,
+              "query": "label_values(link_up, source)",
+              "refId": "PrometheusVariableQueryEditor-VariableQuery"
+            }
+          },
+          "regex": "",
+          "regexApplyTo": "value",
+          "definition": "label_values(link_up, source)"
+        }
+      },
+      {
+        "kind": "QueryVariable",
+        "spec": {
+          "name": "protocol",
+          "label": "Protocol",
+          "hide": "dontHide",
+          "multi": true,
+          "includeAll": true,
+          "allValue": "",
+          "refresh": "onDashboardLoad",
+          "sort": "alphabeticalAsc",
+          "skipUrlSync": false,
+          "allowCustomValue": true,
+          "current": {
+            "text": "All",
+            "value": [
+              "$__all"
+            ]
+          },
+          "options": [],
+          "query": {
+            "group": "prometheus",
+            "kind": "DataQuery",
+            "version": "v0",
+            "spec": {
+              "qryType": 1,
+              "query": "label_values(link_target_info{source=~\"${source:regex}\"}, protocol)",
+              "refId": "PrometheusVariableQueryEditor-VariableQuery"
+            }
+          },
+          "regex": "",
+          "regexApplyTo": "value",
+          "definition": "label_values(link_target_info{source=~\"${source:regex}\"}, protocol)"
+        }
+      },
+      {
+        "kind": "QueryVariable",
+        "spec": {
+          "name": "target",
+          "label": "Target",
+          "hide": "dontHide",
+          "multi": false,
+          "includeAll": false,
+          "allValue": "",
+          "refresh": "onDashboardLoad",
+          "sort": "alphabeticalAsc",
+          "skipUrlSync": false,
+          "allowCustomValue": true,
+          "current": {
+            "text": "",
+            "value": ""
+          },
+          "options": [],
+          "query": {
+            "group": "prometheus",
+            "kind": "DataQuery",
+            "version": "v0",
+            "spec": {
+              "qryType": 1,
+              "query": "label_values(link_target_info{source=~\"${source:regex}\", protocol=~\"${protocol:regex}\"}, target)",
+              "refId": "PrometheusVariableQueryEditor-VariableQuery"
+            }
+          },
+          "regex": "",
+          "regexApplyTo": "value",
+          "definition": "label_values(link_target_info{source=~\"${source:regex}\", protocol=~\"${protocol:regex}\"}, target)"
+        }
+      }
+    ],
+    "elements": {
+      "d-status": {
+        "kind": "Panel",
+        "spec": {
+          "id": 1,
+          "title": "Current Status",
+          "description": "Current 3-state health of the selected link.",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "hidden": false,
+                    "refId": "A",
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "prometheus",
+                      "version": "v0",
+                      "spec": {
+                        "editorMode": "code",
+                        "expr": "(((link_up{source=~\"${source:regex}\", target=~\"${target:regex}\"} == 0) and ((100 * rate(link_probes_timed_out_total{source=~\"${source:regex}\", target=~\"${target:regex}\"}[5m]) / rate(link_probes_sent_total{source=~\"${source:regex}\", target=~\"${target:regex}\"}[5m])) >= 95)) * 0 or ((link_up{source=~\"${source:regex}\", target=~\"${target:regex}\"} == 0) or ((link_up{source=~\"${source:regex}\", target=~\"${target:regex}\"} == 1) and ((100 * rate(link_probes_timed_out_total{source=~\"${source:regex}\", target=~\"${target:regex}\"}[5m]) / rate(link_probes_sent_total{source=~\"${source:regex}\", target=~\"${target:regex}\"}[5m])) >= 5))) * 0 + 1 or (link_up{source=~\"${source:regex}\", target=~\"${target:regex}\"} == 1) * 2) * on(source, target, address) group_left(protocol) link_target_info{protocol=~\"${protocol:regex}\"}",
+                        "instant": true,
+                        "range": false
+                      }
+                    }
+                  }
+                }
+              ],
+              "queryOptions": {},
+              "transformations": []
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "stat",
+            "spec": {
+              "fieldConfig": {
+                "defaults": {
+                  "color": {
+                    "mode": "thresholds"
+                  },
+                  "mappings": [
+                    {
+                      "type": "value",
+                      "options": {
+                        "0": {
+                          "text": "DOWN",
+                          "color": "red",
+                          "index": 0
+                        },
+                        "1": {
+                          "text": "DEGRADED",
+                          "color": "orange",
+                          "index": 1
+                        },
+                        "2": {
+                          "text": "UP",
+                          "color": "green",
+                          "index": 2
+                        }
+                      }
+                    }
+                  ],
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "color": "red",
+                        "value": null
+                      },
+                      {
+                        "color": "orange",
+                        "value": 1
+                      },
+                      {
+                        "color": "green",
+                        "value": 2
+                      }
+                    ]
+                  },
+                  "unit": "none"
+                },
+                "overrides": []
+              },
+              "options": {
+                "reduceOptions": {
+                  "calcs": [
+                    "lastNotNull"
+                  ]
+                },
+                "colorMode": "background"
+              }
+            }
+          }
+        }
+      },
+      "d-rtt": {
+        "kind": "Panel",
+        "spec": {
+          "id": 2,
+          "title": "Median RTT (5m)",
+          "description": "5-minute p50 round-trip time.",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "hidden": false,
+                    "refId": "A",
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "prometheus",
+                      "version": "v0",
+                      "spec": {
+                        "editorMode": "code",
+                        "expr": "histogram_quantile(0.5, sum by (le) (rate(link_rtt_seconds_bucket{source=~\"${source:regex}\", target=~\"${target:regex}\"}[5m]))) * 1000",
+                        "instant": true,
+                        "range": false
+                      }
+                    }
+                  }
+                }
+              ],
+              "queryOptions": {},
+              "transformations": []
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "stat",
+            "spec": {
+              "fieldConfig": {
+                "defaults": {
+                  "color": {
+                    "mode": "thresholds"
+                  },
+                  "mappings": [],
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "color": "green",
+                        "value": null
+                      },
+                      {
+                        "color": "yellow",
+                        "value": 50
+                      },
+                      {
+                        "color": "red",
+                        "value": 150
+                      }
+                    ]
+                  },
+                  "unit": "ms"
+                },
+                "overrides": []
+              },
+              "options": {
+                "reduceOptions": {
+                  "calcs": [
+                    "lastNotNull"
+                  ]
+                },
+                "colorMode": "value"
+              }
+            }
+          }
+        }
+      },
+      "d-loss": {
+        "kind": "Panel",
+        "spec": {
+          "id": 3,
+          "title": "Packet Loss (5m)",
+          "description": "True network packet loss over the last 5 minutes.",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "hidden": false,
+                    "refId": "A",
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "prometheus",
+                      "version": "v0",
+                      "spec": {
+                        "editorMode": "code",
+                        "expr": "clamp_max(100 * sum(rate(link_probes_timed_out_total{source=~\"${source:regex}\", target=~\"${target:regex}\"}[5m])) / sum(rate(link_probes_sent_total{source=~\"${source:regex}\", target=~\"${target:regex}\"}[5m])), 100)",
+                        "instant": true,
+                        "range": false
+                      }
+                    }
+                  }
+                }
+              ],
+              "queryOptions": {},
+              "transformations": []
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "stat",
+            "spec": {
+              "fieldConfig": {
+                "defaults": {
+                  "color": {
+                    "mode": "thresholds"
+                  },
+                  "mappings": [],
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "color": "green",
+                        "value": null
+                      },
+                      {
+                        "color": "yellow",
+                        "value": 1
+                      },
+                      {
+                        "color": "orange",
+                        "value": 5
+                      },
+                      {
+                        "color": "red",
+                        "value": 20
+                      }
+                    ]
+                  },
+                  "unit": "percent"
+                },
+                "overrides": []
+              },
+              "options": {
+                "reduceOptions": {
+                  "calcs": [
+                    "lastNotNull"
+                  ]
+                },
+                "colorMode": "background"
+              }
+            }
+          }
+        }
+      },
+      "d-jitter": {
+        "kind": "Panel",
+        "spec": {
+          "id": 4,
+          "title": "Jitter",
+          "description": "Smoothed RFC 3550 RTT jitter.",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "hidden": false,
+                    "refId": "A",
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "prometheus",
+                      "version": "v0",
+                      "spec": {
+                        "editorMode": "code",
+                        "expr": "max(link_rtt_jitter_seconds{source=~\"${source:regex}\", target=~\"${target:regex}\"}) * 1000",
+                        "instant": true,
+                        "range": false
+                      }
+                    }
+                  }
+                }
+              ],
+              "queryOptions": {},
+              "transformations": []
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "stat",
+            "spec": {
+              "fieldConfig": {
+                "defaults": {
+                  "color": {
+                    "mode": "thresholds"
+                  },
+                  "mappings": [],
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "color": "green",
+                        "value": null
+                      },
+                      {
+                        "color": "yellow",
+                        "value": 10
+                      },
+                      {
+                        "color": "red",
+                        "value": 30
+                      }
+                    ]
+                  },
+                  "unit": "ms"
+                },
+                "overrides": []
+              },
+              "options": {
+                "reduceOptions": {
+                  "calcs": [
+                    "lastNotNull"
+                  ]
+                },
+                "colorMode": "value"
+              }
+            }
+          }
+        }
+      },
+      "d-mtu": {
+        "kind": "Panel",
+        "spec": {
+          "id": 5,
+          "title": "Path MTU (UDP)",
+          "description": "Largest DF-set frame (raw bytes) that round-tripped (0 if disabled or ICMP).",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "hidden": false,
+                    "refId": "A",
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "prometheus",
+                      "version": "v0",
+                      "spec": {
+                        "editorMode": "code",
+                        "expr": "max(link_path_mtu_bytes{source=~\"${source:regex}\", target=~\"${target:regex}\"})",
+                        "instant": true,
+                        "range": false
+                      }
+                    }
+                  }
+                }
+              ],
+              "queryOptions": {},
+              "transformations": []
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "stat",
+            "spec": {
+              "fieldConfig": {
+                "defaults": {
+                  "color": {
+                    "mode": "thresholds"
+                  },
+                  "decimals": 0,
+                  "mappings": [],
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "color": "blue",
+                        "value": null
+                      }
+                    ]
+                  },
+                  "unit": "none"
+                },
+                "overrides": []
+              },
+              "options": {
+                "reduceOptions": {
+                  "calcs": [
+                    "lastNotNull"
+                  ]
+                },
+                "colorMode": "value"
+              }
+            }
+          }
+        }
+      },
+      "d-timeline": {
+        "kind": "Panel",
+        "spec": {
+          "id": 6,
+          "title": "Link Status (history)",
+          "description": "UP / DEGRADED / DOWN timeline for the selected link (spans nulls up to 3m).",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "hidden": false,
+                    "refId": "A",
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "prometheus",
+                      "version": "v0",
+                      "spec": {
+                        "editorMode": "code",
+                        "expr": "(((link_up{source=~\"${source:regex}\", target=~\"${target:regex}\"} == 0) and ((100 * rate(link_probes_timed_out_total{source=~\"${source:regex}\", target=~\"${target:regex}\"}[5m]) / rate(link_probes_sent_total{source=~\"${source:regex}\", target=~\"${target:regex}\"}[5m])) >= 95)) * 0 or ((link_up{source=~\"${source:regex}\", target=~\"${target:regex}\"} == 0) or ((link_up{source=~\"${source:regex}\", target=~\"${target:regex}\"} == 1) and ((100 * rate(link_probes_timed_out_total{source=~\"${source:regex}\", target=~\"${target:regex}\"}[5m]) / rate(link_probes_sent_total{source=~\"${source:regex}\", target=~\"${target:regex}\"}[5m])) >= 5))) * 0 + 1 or (link_up{source=~\"${source:regex}\", target=~\"${target:regex}\"} == 1) * 2) * on(source, target, address) group_left(protocol) link_target_info{protocol=~\"${protocol:regex}\"}",
+                        "instant": false,
+                        "range": true,
+                        "legendFormat": "{{source}} \u2192 {{target}} ({{protocol}})"
+                      }
+                    }
+                  }
+                }
+              ],
+              "queryOptions": {},
+              "transformations": []
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "state-timeline",
+            "spec": {
+              "fieldConfig": {
+                "defaults": {
+                  "color": {
+                    "mode": "palette-classic"
+                  },
+                  "custom": {
+                    "fillOpacity": 85,
+                    "lineWidth": 0,
+                    "spanNulls": 180000
+                  },
+                  "mappings": [
+                    {
+                      "type": "value",
+                      "options": {
+                        "0": {
+                          "text": "DOWN",
+                          "color": "red",
+                          "index": 0
+                        },
+                        "1": {
+                          "text": "DEGRADED",
+                          "color": "orange",
+                          "index": 1
+                        },
+                        "2": {
+                          "text": "UP",
+                          "color": "green",
+                          "index": 2
+                        }
+                      }
+                    }
+                  ],
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "color": "red",
+                        "value": null
+                      },
+                      {
+                        "color": "orange",
+                        "value": 1
+                      },
+                      {
+                        "color": "green",
+                        "value": 2
+                      }
+                    ]
+                  },
+                  "unit": "none"
+                },
+                "overrides": []
+              },
+              "options": {
+                "mergeValues": true,
+                "showValue": "auto",
+                "rowHeight": 0.9
+              }
+            }
+          }
+        }
+      },
+      "d-latency": {
+        "kind": "Panel",
+        "spec": {
+          "id": 7,
+          "title": "Latency \u2014 Typical (p50 & SRTT)",
+          "description": "Everyday latency: p50 (median) ignores rare spikes; SRTT is the smoothed baseline.",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "hidden": false,
+                    "refId": "A",
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "prometheus",
+                      "version": "v0",
+                      "spec": {
+                        "editorMode": "code",
+                        "expr": "histogram_quantile(0.50, sum by (le) (rate(link_rtt_seconds_bucket{source=~\"${source:regex}\", target=~\"${target:regex}\"}[$__rate_interval]))) * 1000",
+                        "instant": false,
+                        "range": true,
+                        "legendFormat": "p50 (Median)"
+                      }
+                    }
+                  }
+                },
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "hidden": false,
+                    "refId": "B",
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "prometheus",
+                      "version": "v0",
+                      "spec": {
+                        "editorMode": "code",
+                        "expr": "link_rtt_srtt_seconds{source=~\"${source:regex}\", target=~\"${target:regex}\"} * 1000",
+                        "instant": false,
+                        "range": true,
+                        "legendFormat": "SRTT (Smoothed)"
+                      }
+                    }
+                  }
+                }
+              ],
+              "queryOptions": {},
+              "transformations": []
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "timeseries",
+            "spec": {
+              "fieldConfig": {
+                "defaults": {
+                  "color": {
+                    "mode": "palette-classic"
+                  },
+                  "custom": {
+                    "drawStyle": "line",
+                    "fillOpacity": 10,
+                    "lineInterpolation": "linear",
+                    "lineWidth": 2,
+                    "showPoints": "never",
+                    "spanNulls": 180000,
+                    "stacking": {
+                      "group": "A",
+                      "mode": "none"
+                    }
+                  },
+                  "mappings": [],
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "color": "green",
+                        "value": null
+                      }
+                    ]
+                  },
+                  "unit": "ms"
+                },
+                "overrides": []
+              },
+              "options": {
+                "legend": {
+                  "displayMode": "table",
+                  "placement": "bottom",
+                  "calcs": [
+                    "mean",
+                    "max",
+                    "lastNotNull"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "d-latency-all": {
+        "kind": "Panel",
+        "spec": {
+          "id": 12,
+          "title": "Latency \u2014 All Metrics (p50 / p90 / p99 / Mean / SRTT)",
+          "description": "p50 = median | Mean = average | SRTT = smoothed baseline | p90/p99 = worst-case tail spikes.",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "hidden": false,
+                    "refId": "A",
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "prometheus",
+                      "version": "v0",
+                      "spec": {
+                        "editorMode": "code",
+                        "expr": "histogram_quantile(0.50, sum by (le) (rate(link_rtt_seconds_bucket{source=~\"${source:regex}\", target=~\"${target:regex}\"}[$__rate_interval]))) * 1000",
+                        "instant": false,
+                        "range": true,
+                        "legendFormat": "p50 (Median)"
+                      }
+                    }
+                  }
+                },
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "hidden": false,
+                    "refId": "B",
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "prometheus",
+                      "version": "v0",
+                      "spec": {
+                        "editorMode": "code",
+                        "expr": "histogram_quantile(0.90, sum by (le) (rate(link_rtt_seconds_bucket{source=~\"${source:regex}\", target=~\"${target:regex}\"}[$__rate_interval]))) * 1000",
+                        "instant": false,
+                        "range": true,
+                        "legendFormat": "p90"
+                      }
+                    }
+                  }
+                },
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "hidden": false,
+                    "refId": "C",
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "prometheus",
+                      "version": "v0",
+                      "spec": {
+                        "editorMode": "code",
+                        "expr": "histogram_quantile(0.99, sum by (le) (rate(link_rtt_seconds_bucket{source=~\"${source:regex}\", target=~\"${target:regex}\"}[$__rate_interval]))) * 1000",
+                        "instant": false,
+                        "range": true,
+                        "legendFormat": "p99 (Tail)"
+                      }
+                    }
+                  }
+                },
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "hidden": false,
+                    "refId": "D",
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "prometheus",
+                      "version": "v0",
+                      "spec": {
+                        "editorMode": "code",
+                        "expr": "(rate(link_rtt_seconds_sum{source=~\"${source:regex}\", target=~\"${target:regex}\"}[$__rate_interval]) / rate(link_rtt_seconds_count{source=~\"${source:regex}\", target=~\"${target:regex}\"}[$__rate_interval])) * 1000",
+                        "instant": false,
+                        "range": true,
+                        "legendFormat": "Mean"
+                      }
+                    }
+                  }
+                },
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "hidden": false,
+                    "refId": "E",
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "prometheus",
+                      "version": "v0",
+                      "spec": {
+                        "editorMode": "code",
+                        "expr": "link_rtt_srtt_seconds{source=~\"${source:regex}\", target=~\"${target:regex}\"} * 1000",
+                        "instant": false,
+                        "range": true,
+                        "legendFormat": "SRTT (Smoothed)"
+                      }
+                    }
+                  }
+                }
+              ],
+              "queryOptions": {},
+              "transformations": []
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "timeseries",
+            "spec": {
+              "fieldConfig": {
+                "defaults": {
+                  "color": {
+                    "mode": "palette-classic"
+                  },
+                  "custom": {
+                    "drawStyle": "line",
+                    "fillOpacity": 5,
+                    "lineInterpolation": "linear",
+                    "lineWidth": 2,
+                    "showPoints": "never",
+                    "spanNulls": 180000,
+                    "stacking": {
+                      "group": "A",
+                      "mode": "none"
+                    }
+                  },
+                  "mappings": [],
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "color": "green",
+                        "value": null
+                      }
+                    ]
+                  },
+                  "unit": "ms"
+                },
+                "overrides": []
+              },
+              "options": {
+                "legend": {
+                  "displayMode": "table",
+                  "placement": "bottom",
+                  "calcs": [
+                    "mean",
+                    "max",
+                    "lastNotNull"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "d-loss-ts": {
+        "kind": "Panel",
+        "spec": {
+          "id": 8,
+          "title": "Packet Loss (%)",
+          "description": "True network packet loss over time.",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "hidden": false,
+                    "refId": "A",
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "prometheus",
+                      "version": "v0",
+                      "spec": {
+                        "editorMode": "code",
+                        "expr": "clamp_max(100 * rate(link_probes_timed_out_total{source=~\"${source:regex}\", target=~\"${target:regex}\"}[$__rate_interval]) / rate(link_probes_sent_total{source=~\"${source:regex}\", target=~\"${target:regex}\"}[$__rate_interval]), 100)",
+                        "instant": false,
+                        "range": true,
+                        "legendFormat": "Loss %"
+                      }
+                    }
+                  }
+                }
+              ],
+              "queryOptions": {},
+              "transformations": []
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "timeseries",
+            "spec": {
+              "fieldConfig": {
+                "defaults": {
+                  "color": {
+                    "mode": "palette-classic"
+                  },
+                  "custom": {
+                    "drawStyle": "line",
+                    "fillOpacity": 20,
+                    "lineInterpolation": "linear",
+                    "lineWidth": 2,
+                    "showPoints": "never",
+                    "spanNulls": 180000,
+                    "stacking": {
+                      "group": "A",
+                      "mode": "none"
+                    }
+                  },
+                  "mappings": [],
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "color": "green",
+                        "value": null
+                      }
+                    ]
+                  },
+                  "unit": "percent"
+                },
+                "overrides": []
+              },
+              "options": {}
+            }
+          }
+        }
+      },
+      "d-jitter-rto": {
+        "kind": "Panel",
+        "spec": {
+          "id": 9,
+          "title": "Jitter & Adaptive RTO",
+          "description": "RFC 3550 jitter and RFC 6298 adaptive RTO (ms).",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "hidden": false,
+                    "refId": "A",
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "prometheus",
+                      "version": "v0",
+                      "spec": {
+                        "editorMode": "code",
+                        "expr": "link_rtt_jitter_seconds{source=~\"${source:regex}\", target=~\"${target:regex}\"} * 1000",
+                        "instant": false,
+                        "range": true,
+                        "legendFormat": "Jitter (ms)"
+                      }
+                    }
+                  }
+                },
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "hidden": false,
+                    "refId": "B",
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "prometheus",
+                      "version": "v0",
+                      "spec": {
+                        "editorMode": "code",
+                        "expr": "link_rto_seconds{source=~\"${source:regex}\", target=~\"${target:regex}\"} * 1000",
+                        "instant": false,
+                        "range": true,
+                        "legendFormat": "Adaptive RTO (ms)"
+                      }
+                    }
+                  }
+                }
+              ],
+              "queryOptions": {},
+              "transformations": []
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "timeseries",
+            "spec": {
+              "fieldConfig": {
+                "defaults": {
+                  "color": {
+                    "mode": "palette-classic"
+                  },
+                  "custom": {
+                    "drawStyle": "line",
+                    "fillOpacity": 10,
+                    "lineInterpolation": "linear",
+                    "lineWidth": 2,
+                    "showPoints": "never",
+                    "spanNulls": 180000,
+                    "stacking": {
+                      "group": "A",
+                      "mode": "none"
+                    }
+                  },
+                  "mappings": [],
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "color": "green",
+                        "value": null
+                      }
+                    ]
+                  },
+                  "unit": "ms"
+                },
+                "overrides": []
+              },
+              "options": {}
+            }
+          }
+        }
+      },
+      "d-throughput": {
+        "kind": "Panel",
+        "spec": {
+          "id": 10,
+          "title": "Probe Throughput & In-Flight",
+          "description": "Probes sent/s, timed out/s, and currently in-flight.",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "hidden": false,
+                    "refId": "A",
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "prometheus",
+                      "version": "v0",
+                      "spec": {
+                        "editorMode": "code",
+                        "expr": "rate(link_probes_sent_total{source=~\"${source:regex}\", target=~\"${target:regex}\"}[$__rate_interval])",
+                        "instant": false,
+                        "range": true,
+                        "legendFormat": "Sent /s"
+                      }
+                    }
+                  }
+                },
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "hidden": false,
+                    "refId": "B",
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "prometheus",
+                      "version": "v0",
+                      "spec": {
+                        "editorMode": "code",
+                        "expr": "rate(link_probes_timed_out_total{source=~\"${source:regex}\", target=~\"${target:regex}\"}[$__rate_interval])",
+                        "instant": false,
+                        "range": true,
+                        "legendFormat": "Timed out /s"
+                      }
+                    }
+                  }
+                },
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "hidden": false,
+                    "refId": "C",
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "prometheus",
+                      "version": "v0",
+                      "spec": {
+                        "editorMode": "code",
+                        "expr": "link_probes_inflight{source=~\"${source:regex}\", target=~\"${target:regex}\"}",
+                        "instant": false,
+                        "range": true,
+                        "legendFormat": "In-flight"
+                      }
+                    }
+                  }
+                }
+              ],
+              "queryOptions": {},
+              "transformations": []
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "timeseries",
+            "spec": {
+              "fieldConfig": {
+                "defaults": {
+                  "color": {
+                    "mode": "palette-classic"
+                  },
+                  "custom": {
+                    "drawStyle": "line",
+                    "fillOpacity": 10,
+                    "lineInterpolation": "linear",
+                    "lineWidth": 2,
+                    "showPoints": "never",
+                    "spanNulls": false,
+                    "stacking": {
+                      "group": "A",
+                      "mode": "none"
+                    }
+                  },
+                  "mappings": [],
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "color": "green",
+                        "value": null
+                      }
+                    ]
+                  },
+                  "unit": "none"
+                },
+                "overrides": []
+              },
+              "options": {}
+            }
+          }
+        }
+      },
+      "d-changes": {
+        "kind": "Panel",
+        "spec": {
+          "id": 11,
+          "title": "State Changes",
+          "description": "All link_up transitions (DOWN / DEGRADED / UP) for the selected link.",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "hidden": false,
+                    "refId": "A",
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "prometheus",
+                      "version": "v0",
+                      "spec": {
+                        "editorMode": "code",
+                        "expr": "(((((min_over_time(link_up{source=~\"${source:regex}\", target=~\"${target:regex}\"}[$__interval]) == 0) and (min_over_time(link_up{source=~\"${source:regex}\", target=~\"${target:regex}\"}[$__interval] offset $__interval) == 1)) and ((100 * rate(link_probes_timed_out_total{source=~\"${source:regex}\", target=~\"${target:regex}\"}[5m]) / rate(link_probes_sent_total{source=~\"${source:regex}\", target=~\"${target:regex}\"}[5m])) >= 95)) * 0) or ((((min_over_time(link_up{source=~\"${source:regex}\", target=~\"${target:regex}\"}[$__interval]) == 0) and (min_over_time(link_up{source=~\"${source:regex}\", target=~\"${target:regex}\"}[$__interval] offset $__interval) == 1)) and ((100 * rate(link_probes_timed_out_total{source=~\"${source:regex}\", target=~\"${target:regex}\"}[5m]) / rate(link_probes_sent_total{source=~\"${source:regex}\", target=~\"${target:regex}\"}[5m])) < 95)) * 0 + 1) or (((min_over_time(link_up{source=~\"${source:regex}\", target=~\"${target:regex}\"}[$__interval]) == 1) and (min_over_time(link_up{source=~\"${source:regex}\", target=~\"${target:regex}\"}[$__interval] offset $__interval) == 0)) * 2)) * on(source, target, address) group_left(protocol) link_target_info",
+                        "instant": false,
+                        "range": true,
+                        "format": "table"
+                      }
+                    }
+                  }
+                }
+              ],
+              "queryOptions": {},
+              "transformations": [
+                {
+                  "kind": "calculateField",
+                  "spec": {
+                    "id": "calculateField",
+                    "options": {
+                      "alias": "ZoomFrom",
+                      "binary": {
+                        "left": "Time",
+                        "operator": "-",
+                        "right": "3600000"
+                      },
+                      "mode": "binary"
+                    }
+                  }
+                },
+                {
+                  "kind": "calculateField",
+                  "spec": {
+                    "id": "calculateField",
+                    "options": {
+                      "alias": "ZoomTo",
+                      "binary": {
+                        "left": "Time",
+                        "operator": "+",
+                        "right": "3600000"
+                      },
+                      "mode": "binary"
+                    }
+                  }
+                },
+                {
+                  "kind": "calculateField",
+                  "spec": {
+                    "id": "calculateField",
+                    "options": {
+                      "alias": "Zoom",
+                      "binary": {
+                        "left": "Value",
+                        "operator": "+",
+                        "right": "1"
+                      },
+                      "mode": "binary"
+                    }
+                  }
+                },
+                {
+                  "kind": "organize",
+                  "spec": {
+                    "id": "organize",
+                    "options": {
+                      "excludeByName": {
+                        "__name__": true,
+                        "instance": true,
+                        "job": true,
+                        "name": true
+                      },
+                      "renameByName": {
+                        "source": "Source",
+                        "target": "Target",
+                        "address": "Address",
+                        "protocol": "Protocol",
+                        "Value": "State"
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "table",
+            "spec": {
+              "fieldConfig": {
+                "defaults": {
+                  "custom": {
+                    "filterable": true
+                  }
+                },
+                "overrides": [
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "ZoomFrom"
+                    },
+                    "properties": [
+                      {
+                        "id": "custom.hidden",
+                        "value": true
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "ZoomTo"
+                    },
+                    "properties": [
+                      {
+                        "id": "custom.hidden",
+                        "value": true
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "Zoom"
+                    },
+                    "properties": [
+                      {
+                        "id": "custom.cellOptions",
+                        "value": {
+                          "type": "data-links"
+                        }
+                      },
+                      {
+                        "id": "custom.width",
+                        "value": 125
+                      },
+                      {
+                        "id": "links",
+                        "value": [
+                          {
+                            "title": "Zoom \u00b11h \ud83d\udd0d",
+                            "url": "/d/link-monitor-detail?var-source=${__data.fields.Source}&var-target=${__data.fields.Target}&var-protocol=${__data.fields.Protocol}&from=${__data.fields.ZoomFrom}&to=${__data.fields.ZoomTo}",
+                            "targetBlank": false
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "State"
+                    },
+                    "properties": [
+                      {
+                        "id": "custom.cellOptions",
+                        "value": {
+                          "type": "color-background"
+                        }
+                      },
+                      {
+                        "id": "mappings",
+                        "value": [
+                          {
+                            "type": "value",
+                            "options": {
+                              "0": {
+                                "text": "DOWN",
+                                "color": "red",
+                                "index": 0
+                              },
+                              "1": {
+                                "text": "DEGRADED",
+                                "color": "orange",
+                                "index": 1
+                              },
+                              "2": {
+                                "text": "UP",
+                                "color": "green",
+                                "index": 2
+                              }
+                            }
+                          }
+                        ]
+                      },
+                      {
+                        "id": "thresholds",
+                        "value": {
+                          "mode": "absolute",
+                          "steps": [
+                            {
+                              "color": "red",
+                              "value": null
+                            },
+                            {
+                              "color": "orange",
+                              "value": 1
+                            },
+                            {
+                              "color": "green",
+                              "value": 2
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                ]
+              },
+              "options": {
+                "showHeader": true,
+                "sortBy": [
+                  {
+                    "displayName": "Time",
+                    "desc": true
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "layout": {
+      "kind": "GridLayout",
+      "spec": {
+        "items": [
+          {
+            "kind": "GridLayoutItem",
+            "spec": {
+              "x": 0,
+              "y": 0,
+              "width": 5,
+              "height": 4,
+              "element": {
+                "kind": "ElementReference",
+                "name": "d-status"
+              }
+            }
+          },
+          {
+            "kind": "GridLayoutItem",
+            "spec": {
+              "x": 5,
+              "y": 0,
+              "width": 5,
+              "height": 4,
+              "element": {
+                "kind": "ElementReference",
+                "name": "d-rtt"
+              }
+            }
+          },
+          {
+            "kind": "GridLayoutItem",
+            "spec": {
+              "x": 10,
+              "y": 0,
+              "width": 5,
+              "height": 4,
+              "element": {
+                "kind": "ElementReference",
+                "name": "d-loss"
+              }
+            }
+          },
+          {
+            "kind": "GridLayoutItem",
+            "spec": {
+              "x": 15,
+              "y": 0,
+              "width": 5,
+              "height": 4,
+              "element": {
+                "kind": "ElementReference",
+                "name": "d-jitter"
+              }
+            }
+          },
+          {
+            "kind": "GridLayoutItem",
+            "spec": {
+              "x": 20,
+              "y": 0,
+              "width": 4,
+              "height": 4,
+              "element": {
+                "kind": "ElementReference",
+                "name": "d-mtu"
+              }
+            }
+          },
+          {
+            "kind": "GridLayoutItem",
+            "spec": {
+              "x": 0,
+              "y": 4,
+              "width": 24,
+              "height": 5,
+              "element": {
+                "kind": "ElementReference",
+                "name": "d-timeline"
+              }
+            }
+          },
+          {
+            "kind": "GridLayoutItem",
+            "spec": {
+              "x": 0,
+              "y": 9,
+              "width": 12,
+              "height": 8,
+              "element": {
+                "kind": "ElementReference",
+                "name": "d-latency"
+              }
+            }
+          },
+          {
+            "kind": "GridLayoutItem",
+            "spec": {
+              "x": 12,
+              "y": 9,
+              "width": 12,
+              "height": 8,
+              "element": {
+                "kind": "ElementReference",
+                "name": "d-loss-ts"
+              }
+            }
+          },
+          {
+            "kind": "GridLayoutItem",
+            "spec": {
+              "x": 0,
+              "y": 17,
+              "width": 24,
+              "height": 8,
+              "element": {
+                "kind": "ElementReference",
+                "name": "d-latency-all"
+              }
+            }
+          },
+          {
+            "kind": "GridLayoutItem",
+            "spec": {
+              "x": 0,
+              "y": 25,
+              "width": 12,
+              "height": 8,
+              "element": {
+                "kind": "ElementReference",
+                "name": "d-jitter-rto"
+              }
+            }
+          },
+          {
+            "kind": "GridLayoutItem",
+            "spec": {
+              "x": 12,
+              "y": 25,
+              "width": 12,
+              "height": 8,
+              "element": {
+                "kind": "ElementReference",
+                "name": "d-throughput"
+              }
+            }
+          },
+          {
+            "kind": "GridLayoutItem",
+            "spec": {
+              "x": 0,
+              "y": 33,
+              "width": 24,
+              "height": 8,
+              "element": {
+                "kind": "ElementReference",
+                "name": "d-changes"
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}

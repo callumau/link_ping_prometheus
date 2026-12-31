@@ -36,6 +36,14 @@ LINK_PING_ECHO_SECRET="change-me-at-least-16-chars" \
 
 You can also add `-probe-endpoint` to `-mode=client` or `-mode=both` (on `127.0.0.1:2112`) to run static UDP targets and on-demand ICMP `/probe` side by side.
 
+## Choosing a Probe Mode (UDP vs ICMP vs TCP)
+
+| Mode | Best for | Pros | Caveats |
+| --- | --- | --- | --- |
+| **UDP Echo (P2P)** *(this tool)* | Links between hosts you control | **Most accurate** — no retransmission, true packet loss, jitter, HMAC auth, payload integrity, and path MTU sweep | Requires running the echo server on the remote host |
+| **ICMP Ping** *(this tool)* | Internet / ISP / gateway / router health | Agentless (no remote server needed), true packet loss (no retransmission) | Some hosts drop ICMP completely (e.g. `amazon.com.au`) or rate-limit/deprioritise ICMP under load; prefer reliable anycast targets (`1.1.1.1`, `8.8.8.8`, `9.9.9.9`) and your local gateway |
+| **TCP / HTTP** *(external, e.g. Synthetic Monitoring / `blackbox_exporter`)* | Checking whether a specific website or port (`:443`) is reachable | Never blocked by ICMP filters, treated as normal production traffic | **Hides packet loss** as latency spikes because the OS retransmits dropped SYNs — not suitable for measuring true packet loss |
+
 ## Compared to `blackbox_exporter` ICMP
 
 | Capability | `blackbox_exporter` (ICMP) | `link_ping_prometheus` (`/probe` & static) |
@@ -60,7 +68,7 @@ You can also add `-probe-endpoint` to `-mode=client` or `-mode=both` (on `127.0.
 
 [![Link Monitor dashboard](.docs/screenshot01.png)](.docs/screenshot01.png)
 
-Import [`grafana-dashboard.json`](grafana-dashboard.json) into Grafana (no datasource edits needed).
+Import [`grafana-dashboard.json`](grafana-dashboard.json) (Fleet Overview) and [`grafana-dashboard-detail.json`](grafana-dashboard-detail.json) (Link Detail drilldown) into Grafana (no datasource edits needed).
 
 - **Setup & Scraping:** [Grafana Alloy & Dashboard](docs/scraping.md) · [Targets file](docs/targets-file.md) · [Operations & tuning](docs/operations.md)
 - **Monitoring:** [PromQL examples](docs/promql.md) · [Alert rules](docs/alerting.md) (`rules/link-monitor.yml`)
