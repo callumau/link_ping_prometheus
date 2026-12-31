@@ -93,7 +93,7 @@ func TestRulesAndDashboardReferenceOnlyDefinedMetrics(t *testing.T) {
 	// Prose, not series: the binary/project name appears in comments and titles.
 	notMetrics := map[string]bool{"link_ping": true, "link_ping_prometheus": true}
 
-	for _, path := range []string{"rules/link-monitor.yml", "grafana-dashboard.json"} {
+	for _, path := range []string{"rules/link-monitor.yml", "grafana-dashboard.json", "grafana-dashboard-detail.json"} {
 		// Fixed literals, not user input.
 		body, err := os.ReadFile(path)
 		if err != nil {
@@ -144,32 +144,34 @@ func TestDashboardAndRules_RateWindowsMatch(t *testing.T) {
 		}
 	}
 
-	// Dashboard: every query expression in the v2 schema (spec.elements).
-	dashBody, err := os.ReadFile("grafana-dashboard.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var dash any
-	if err := json.Unmarshal(dashBody, &dash); err != nil {
-		t.Fatal(err)
-	}
-	var walk func(node any)
-	walk = func(node any) {
-		switch v := node.(type) {
-		case map[string]any:
-			if expr, ok := v["expr"].(string); ok {
-				check("grafana-dashboard.json", expr)
-			}
-			for _, child := range v {
-				walk(child)
-			}
-		case []any:
-			for _, child := range v {
-				walk(child)
+	// Dashboards: every query expression in the v2 schema (spec.elements).
+	for _, dashPath := range []string{"grafana-dashboard.json", "grafana-dashboard-detail.json"} {
+		dashBody, err := os.ReadFile(dashPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var dash any
+		if err := json.Unmarshal(dashBody, &dash); err != nil {
+			t.Fatal(err)
+		}
+		var walk func(node any)
+		walk = func(node any) {
+			switch v := node.(type) {
+			case map[string]any:
+				if expr, ok := v["expr"].(string); ok {
+					check(dashPath, expr)
+				}
+				for _, child := range v {
+					walk(child)
+				}
+			case []any:
+				for _, child := range v {
+					walk(child)
+				}
 			}
 		}
+		walk(dash)
 	}
-	walk(dash)
 
 	// Rules file: every rule's expr, split on the rule markers so each
 	// expression (and its numerator/denominator) is checked in isolation.

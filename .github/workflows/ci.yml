@@ -260,7 +260,7 @@ jobs:
           # the promtool step above already uses).
           tar xzf "$LINT_TGZ" dashboard-linter
           ./dashboard-linter lint -c .github/dashboard-linter.yaml \
-            --strict grafana-dashboard.json
+            --strict grafana-dashboard.json grafana-dashboard-detail.json
 
       # Fail the build on reachable stdlib/dependency vulnerabilities
       # (the /metrics HTTP server keeps net/http reachable in every mode).
