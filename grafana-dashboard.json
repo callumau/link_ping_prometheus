@@ -8,6 +8,7 @@
     "title": "Link Monitor \u2014 Fleet Overview",
     "description": "Fleet overview for link_ping_prometheus: agent instances & versions, separated P2P (UDP) and ICMP targets with drilldown links, 3-state status timeline, and unified state changes.",
     "editable": true,
+    "preload": false,
     "cursorSync": "Crosshair",
     "annotations": [
       {
@@ -806,7 +807,8 @@
                   "custom": {
                     "filterable": true
                   },
-                  "noValue": "0"
+                  "noValue": "0",
+                  "unit": "none"
                 },
                 "overrides": [
                   {
@@ -1098,7 +1100,8 @@
                 "defaults": {
                   "custom": {
                     "filterable": true
-                  }
+                  },
+                  "unit": "none"
                 },
                 "overrides": [
                   {
@@ -1496,7 +1499,8 @@
                 "defaults": {
                   "custom": {
                     "filterable": true
-                  }
+                  },
+                  "unit": "none"
                 },
                 "overrides": [
                   {
@@ -1940,7 +1944,8 @@
                 "defaults": {
                   "custom": {
                     "filterable": true
-                  }
+                  },
+                  "unit": "none"
                 },
                 "overrides": [
                   {

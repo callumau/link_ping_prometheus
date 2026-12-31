@@ -8,6 +8,7 @@
     "title": "Link Monitor \u2014 Link Detail",
     "description": "Single-link drilldown dashboard for link_ping_prometheus (UDP and ICMP).",
     "editable": true,
+    "preload": false,
     "cursorSync": "Crosshair",
     "annotations": [
       {
@@ -1389,7 +1390,8 @@
                 "defaults": {
                   "custom": {
                     "filterable": true
-                  }
+                  },
+                  "unit": "none"
                 },
                 "overrides": [
                   {
