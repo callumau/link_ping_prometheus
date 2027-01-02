@@ -17,7 +17,7 @@
 #   WINDOWS_SIGN_PFX_PASS   its password (may be empty)
 #
 #   WINDOWS_SIGN_TS     RFC 3161 timestamp URL
-#                       (default http://timestamp.digicert.com; empty = no timestamp)
+#                       (default https://timestamp.digicert.com; empty = no timestamp)
 #   WINDOWS_SIGN_DESC   description shown in the UAC/SmartScreen prompt
 #   WINDOWS_SIGN_URL    "expanded description" URL
 #   WINDOWS_SIGN_REQUIRED  1 = fail when no certificate is configured
@@ -44,7 +44,7 @@ usage() {
 
 desc=${WINDOWS_SIGN_DESC:-Link Ping Prometheus}
 url=${WINDOWS_SIGN_URL:-https://github.com/callumau/link_ping_prometheus}
-ts=${WINDOWS_SIGN_TS-http://timestamp.digicert.com}
+ts=${WINDOWS_SIGN_TS-https://timestamp.digicert.com}
 required=${WINDOWS_SIGN_REQUIRED:-0}
 
 pem_configured=0

@@ -36,14 +36,14 @@ func TestICMPWindowsReadDeadlineClear(t *testing.T) {
 	if err := c.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
 		t.Fatalf("SetReadDeadline: %v", err)
 	}
-	if c.readDeadline.Load() == 0 {
+	if c.readDeadline.Load() == nil {
 		t.Fatal("non-zero read deadline was not stored")
 	}
 	if err := c.SetReadDeadline(time.Time{}); err != nil {
 		t.Fatalf("SetReadDeadline(zero): %v", err)
 	}
-	if got := c.readDeadline.Load(); got != 0 {
-		t.Fatalf("SetReadDeadline(zero) left readDeadline=%d, want 0", got)
+	if got := c.readDeadline.Load(); got != nil {
+		t.Fatalf("SetReadDeadline(zero) left readDeadline=%v, want nil", got)
 	}
 
 	if err := c.SetDeadline(time.Now().Add(time.Second)); err != nil {
@@ -52,8 +52,8 @@ func TestICMPWindowsReadDeadlineClear(t *testing.T) {
 	if err := c.SetDeadline(time.Time{}); err != nil {
 		t.Fatalf("SetDeadline(zero): %v", err)
 	}
-	if c.readDeadline.Load() != 0 || c.writeDeadline.Load() != 0 {
-		t.Fatalf("SetDeadline(zero) left deadlines read=%d write=%d, want 0/0", c.readDeadline.Load(), c.writeDeadline.Load())
+	if c.readDeadline.Load() != nil || c.writeDeadline.Load() != nil {
+		t.Fatalf("SetDeadline(zero) left deadlines read=%v write=%v, want nil/nil", c.readDeadline.Load(), c.writeDeadline.Load())
 	}
 }
 
@@ -63,12 +63,12 @@ func TestICMPWindowsWriteTimeoutMs(t *testing.T) {
 		t.Fatalf("unset deadline timeout = %dms, want 1000ms", got)
 	}
 
-	c.writeDeadline.Store(time.Now().Add(-time.Second).UnixNano())
+	c.writeDeadline.Store(deadlinePtr(time.Now().Add(-time.Second)))
 	if got := c.writeTimeoutMs(); got != 100 {
 		t.Fatalf("past deadline timeout = %dms, want 100ms floor", got)
 	}
 
-	c.writeDeadline.Store(time.Now().Add(5 * time.Minute).UnixNano())
+	c.writeDeadline.Store(deadlinePtr(time.Now().Add(5 * time.Minute)))
 	got := c.writeTimeoutMs()
 	if got <= 60000 {
 		t.Fatalf("5m deadline timeout = %dms, want > 60000ms (must not clamp to 60s)", got)

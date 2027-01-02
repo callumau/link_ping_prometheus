@@ -98,6 +98,13 @@ if ([string]::IsNullOrEmpty($Dest)) { Fail 'no destination: pass -Dest or set LI
 if ([string]::IsNullOrEmpty($Key)) { Fail 'no deploy key: pass -Key or set LINK_PING_CONFIG_KEY' }
 if ([string]::IsNullOrEmpty($KnownHosts)) { Fail 'no known_hosts: pass -KnownHosts or set LINK_PING_CONFIG_KNOWN_HOSTS' }
 
+if ($Repo.StartsWith('-') -or $Branch.StartsWith('-')) {
+    Fail 'repository and branch must not start with -'
+}
+if ([string]::IsNullOrWhiteSpace($File) -or [System.IO.Path]::IsPathRooted($File) -or $File.StartsWith('-') -or $File -match '(^|[\\/])\.\.([\\/]|$)' -or $File.Contains(':')) {
+    Fail "unsafe config filename: '$File'"
+}
+
 if (-not (Get-Command git -ErrorAction SilentlyContinue)) { Fail 'git is not installed or not on PATH' }
 
 # Serialise runs: a slow clone must not race the next scheduled tick.
@@ -264,7 +271,7 @@ try {
         }
 
         Write-PullLog "fetching $Repo ($Branch)"
-        & git @gitHardening -c "core.sshCommand=$sshCommand" -C $Work fetch --depth 1 origin $Branch
+        & git @gitHardening -c "core.sshCommand=$sshCommand" -C $Work fetch --depth 1 origin -- $Branch
         if ($LASTEXITCODE -ne 0) { Fail "git fetch failed (exit $LASTEXITCODE)" }
         & git @gitHardening -C $Work reset --hard "origin/$Branch"
         if ($LASTEXITCODE -ne 0) { Fail "git reset failed (exit $LASTEXITCODE)" }
@@ -289,7 +296,7 @@ try {
                 Fail "$Work is a reparse point; refusing to clone into it"
             }
         }
-        & git @gitHardening -c "core.sshCommand=$sshCommand" clone --depth 1 --branch $Branch $Repo $Work
+        & git @gitHardening -c "core.sshCommand=$sshCommand" clone --depth 1 --branch $Branch -- $Repo $Work
         if ($LASTEXITCODE -ne 0) { Fail "git clone failed (exit $LASTEXITCODE)" }
     }
 

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -180,5 +181,52 @@ func TestRotatorPrunesByMaxAge(t *testing.T) {
 	}
 	if !strings.Contains(got[0], "2026-02-04") {
 		t.Fatalf("wrong backup survived age prune: %v", got)
+	}
+}
+
+// TestRotatorDoesNotClobberExistingBackupPath pins the atomic no-replace
+// rotation: a file or symlink pre-planted at the exact timestamped backup path
+// (where a root-owned service would otherwise overwrite it with os.Rename) must
+// survive untouched; rotation falls through to the .1 suffix.
+func TestRotatorDoesNotClobberExistingBackupPath(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("renameat2 RENAME_NOREPLACE is Linux-only")
+	}
+	dir := t.TempDir()
+	r, _ := newTestRotator(t, dir, 8, 10)
+	fixed := time.Date(2026, 3, 4, 5, 6, 7, 890_000_000, time.UTC)
+	r.now = func() time.Time { return fixed }
+
+	base := r.backupPath(fixed)
+	victimTarget := filepath.Join(dir, "victim-target")
+	if err := os.WriteFile(victimTarget, []byte("keep-target"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(victimTarget, base); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := r.Write([]byte("0123456789\n")); err != nil {
+		t.Fatalf("initial write: %v", err)
+	}
+	if _, err := r.Write([]byte("trigger-rotate\n")); err != nil {
+		t.Fatalf("rotating write: %v", err)
+	}
+
+	if fi, err := os.Lstat(base); err != nil {
+		t.Fatalf("pre-created backup path disappeared: %v", err)
+	} else if fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("pre-created symlink at backup path was replaced by a regular file")
+	}
+	if data, err := os.ReadFile(victimTarget); err != nil || string(data) != "keep-target" {
+		t.Fatalf("symlink target was modified: %q err=%v", data, err)
+	}
+	rotated := base + ".1"
+	data, err := os.ReadFile(rotated)
+	if err != nil {
+		t.Fatalf("rotated backup missing at %s: %v", rotated, err)
+	}
+	if !strings.Contains(string(data), "0123456789") {
+		t.Fatalf("rotated backup %s has unexpected content %q", rotated, data)
 	}
 }

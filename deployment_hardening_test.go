@@ -454,3 +454,53 @@ func TestAnsibleGuardrailsRejectShellMetacharacters(t *testing.T) {
 	mustContain(t, "deploy/ansible/tasks/guardrails.yml", guard, "link_ping_site_name", "guardrails must validate link_ping_site_name")
 	mustContain(t, "deploy/ansible/tasks/guardrails.yml", guard, `[`+"`"+`$;|&<>()\'"\\\\]`, "guardrails must reject shell/PowerShell metacharacters, quotes, and backslashes in address/name vars")
 }
+
+// TestAnsibleGuardrailsValidateWindowsPathVars pins the Windows deployment
+// variables interpolated into win_shell/PowerShell/SCM command lines: quotes and
+// shell/PowerShell metacharacters must be refused while Windows backslashes
+// remain allowed.
+func TestAnsibleGuardrailsValidateWindowsPathVars(t *testing.T) {
+	guard := readDeploymentFile(t, "deploy/ansible/tasks/guardrails.yml")
+	for _, v := range []string{
+		"link_ping_windows_install_dir",
+		"link_ping_log_dir",
+		"link_ping_win_pull_dir",
+		"link_ping_win_pull_work",
+		"link_ping_service_name",
+		"link_ping_config_key_path_win",
+	} {
+		needle := "(" + v + " | default('')) is not search('[`$;|&<>()\\'\"]')"
+		mustContain(t, "deploy/ansible/tasks/guardrails.yml", guard, needle,
+			"guardrails must reject quotes/metacharacters in "+v+" while allowing backslashes")
+	}
+}
+
+// TestPullScriptsRejectOptionLikeAndTraversingArgs pins the argument-injection
+// guards: option-like repo/branch values need '--' termination, and the file
+// name must stay a safe relative path inside the checkout.
+func TestPullScriptsRejectOptionLikeAndTraversingArgs(t *testing.T) {
+	sh := readDeploymentFile(t, "deploy/mesh/pull-config.sh")
+	mustContain(t, "deploy/mesh/pull-config.sh", sh, `case "$repo" in -*)`, "sh must reject a -prefixed repo")
+	mustContain(t, "deploy/mesh/pull-config.sh", sh, `case "$branch" in -*)`, "sh must reject a -prefixed branch")
+	mustContain(t, "deploy/mesh/pull-config.sh", sh, `""|/*|\\*|-*|*..*|*:*)`, "sh must reject empty, rooted, option-like, traversing or colon file names")
+	mustContain(t, "deploy/mesh/pull-config.sh", sh, `fetch --depth 1 origin -- "$branch"`, "sh fetch must terminate options before the branch")
+	mustContain(t, "deploy/mesh/pull-config.sh", sh, `clone --depth 1 --branch "$branch" -- "$repo" "$work"`, "sh clone must terminate options before repo/work")
+
+	ps := readDeploymentFile(t, "deploy/mesh/pull-config.ps1")
+	mustContain(t, "deploy/mesh/pull-config.ps1", ps, "$Repo.StartsWith('-') -or $Branch.StartsWith('-')", "ps must reject -prefixed repo/branch")
+	mustContain(t, "deploy/mesh/pull-config.ps1", ps, "[System.IO.Path]::IsPathRooted($File)", "ps must reject rooted file paths")
+	mustContain(t, "deploy/mesh/pull-config.ps1", ps, `$File -match '(^|[\\/])\.\.([\\/]|$)'`, "ps must reject traversing file paths")
+	mustContain(t, "deploy/mesh/pull-config.ps1", ps, "$File.Contains(':')", "ps must reject colon in the file path")
+	mustContain(t, "deploy/mesh/pull-config.ps1", ps, "fetch --depth 1 origin -- $Branch", "ps fetch must terminate options before the branch")
+	mustContain(t, "deploy/mesh/pull-config.ps1", ps, "clone --depth 1 --branch $Branch -- $Repo $Work", "ps clone must terminate options before repo/work")
+}
+
+// TestSigningTimestampUsesHTTPS pins the RFC 3161 timestamp endpoint: plaintext
+// HTTP can be tampered with or stripped by a network attacker.
+func TestSigningTimestampUsesHTTPS(t *testing.T) {
+	for _, path := range []string{"installer/windows/sign-windows.sh", ".github/workflows/release.yml"} {
+		body := readDeploymentFile(t, path)
+		mustContain(t, path, body, "https://timestamp.digicert.com", "signing timestamp URL must use HTTPS")
+		mustNotContain(t, path, body, "http://timestamp.digicert.com", "plaintext signing timestamp URL must not remain")
+	}
+}

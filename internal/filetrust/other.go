@@ -3,6 +3,7 @@
 package filetrust
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"syscall"
@@ -23,7 +24,7 @@ func CheckOwner(f *os.File) error {
 	}
 	st, ok := fi.Sys().(*syscall.Stat_t)
 	if !ok {
-		return nil
+		return errors.New("cannot verify file owner: unsupported FileInfo.Sys()")
 	}
 	if st.Uid != 0 && int(st.Uid) != os.Geteuid() {
 		return fmt.Errorf("is owned by uid %d, not root or this process", st.Uid)

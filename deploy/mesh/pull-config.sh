@@ -62,6 +62,10 @@ file=${LINK_PING_CONFIG_FILE:-targets.json}
 [ -n "$key" ] || die "no deploy key: pass it as the fourth argument or set LINK_PING_CONFIG_KEY"
 [ -n "$known_hosts" ] || die "no known_hosts: pass it as the fifth argument or set LINK_PING_CONFIG_KNOWN_HOSTS"
 
+case "$repo" in -*) die "repository must not start with '-': $repo" ;; esac
+case "$branch" in -*) die "branch must not start with '-': $branch" ;; esac
+case "$file" in ""|/*|\\*|-*|*..*|*:*) die "refusing unsafe config filename: '$file'" ;; esac
+
 command -v git >/dev/null 2>&1 || die "git is not installed"
 
 # Serialise runs: a slow clone must not race the next scheduled tick. flock is
@@ -128,14 +132,14 @@ if [ -d "$work/.git" ]; then
     recorded=$(git -C "$work" config --get remote.origin.url 2>/dev/null || true)
     [ "$recorded" = "$repo" ] || die "$work fetches ${recorded:-<none>}, not $repo; move it aside and re-run"
     log "fetching $repo ($branch)"
-    git -c core.fsmonitor=false -c "core.hooksPath=$no_hooks" -C "$work" fetch --depth 1 origin "$branch" || die "git fetch failed"
+    git -c core.fsmonitor=false -c "core.hooksPath=$no_hooks" -C "$work" fetch --depth 1 origin -- "$branch" || die "git fetch failed"
     git -c core.fsmonitor=false -c "core.hooksPath=$no_hooks" -C "$work" reset --hard "origin/$branch" || die "git reset failed"
 elif [ -e "$work" ]; then
     die "$work exists but is not a git checkout; move it aside and re-run"
 else
     log "cloning $repo ($branch) into $work"
     mkdir -p "$(dirname "$work")"
-    git -c core.fsmonitor=false -c "core.hooksPath=$no_hooks" clone --depth 1 --branch "$branch" "$repo" "$work" || die "git clone failed"
+    git -c core.fsmonitor=false -c "core.hooksPath=$no_hooks" clone --depth 1 --branch "$branch" -- "$repo" "$work" || die "git clone failed"
 fi
 
 src=$work/$file

@@ -130,6 +130,12 @@ jobs:
               ("extra_args_quote", False, {
                   "link_ping_extra_args": "-payload='64'",
               }),
+              ("win_install_dir_metachar", False, {
+                  "link_ping_windows_install_dir": "C:\\Prog'; calc; '",
+              }),
+              ("service_name_quote", False, {
+                  "link_ping_service_name": "link_ping'$(whoami)",
+              }),
           ]
 
           for pb_path in ["deploy/ansible/playbook.yml", "deploy/ansible/mesh.yml"]:

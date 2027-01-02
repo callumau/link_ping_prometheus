@@ -129,6 +129,9 @@ func (l *echoLoop) runReader() {
 		}
 
 		seq := binary.LittleEndian.Uint64(buf[8:16])
+		if seq == 0 || seq > l.maxSentSeq.Load() || seq < l.minPendingSeq.Load() {
+			continue
+		}
 		ts := binary.LittleEndian.Uint64(buf[16:24])
 		// Verify under the coverage this client SENT with, never a fallback.
 		if rMac != nil && !rMac.verify(buf[:n], seq, ts, l.cfg.HmacCoverage) {

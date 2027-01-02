@@ -148,6 +148,12 @@
       - link_ping_metrics_listen is not search('[`$;|&<>()\'"\\\\]')
       - (link_ping_listen | default('')) is not search('[`$;|&<>()\'"\\\\]')
       - (link_ping_site_name | default('')) is not search('[`$;|&<>()\'"\\\\]')
+      - (link_ping_windows_install_dir | default('')) is not search('[`$;|&<>()\'"]')
+      - (link_ping_log_dir | default('')) is not search('[`$;|&<>()\'"]')
+      - (link_ping_win_pull_dir | default('')) is not search('[`$;|&<>()\'"]')
+      - (link_ping_win_pull_work | default('')) is not search('[`$;|&<>()\'"]')
+      - (link_ping_service_name | default('')) is not search('[`$;|&<>()\'"]')
+      - (link_ping_config_key_path_win | default('')) is not search('[`$;|&<>()\'"]')
       - link_ping_extra_args is not search('[`$;|&<>()\'"]')
       - >-
         not (link_ping_check_site_name_whitespace | default(false) | bool)
@@ -163,6 +169,12 @@
       link_ping_listen='{{ link_ping_listen | default('') }}',
       link_ping_metrics_listen='{{ link_ping_metrics_listen }}',
       link_ping_site_name='{{ link_ping_site_name | default('') }}',
+      link_ping_windows_install_dir='{{ link_ping_windows_install_dir | default('') }}',
+      link_ping_log_dir='{{ link_ping_log_dir | default('') }}',
+      link_ping_win_pull_dir='{{ link_ping_win_pull_dir | default('') }}',
+      link_ping_win_pull_work='{{ link_ping_win_pull_work | default('') }}',
+      link_ping_service_name='{{ link_ping_service_name | default('') }}',
+      link_ping_config_key_path_win='{{ link_ping_config_key_path_win | default('') }}',
       link_ping_extra_args token(s) without a leading '-':
       {{ link_ping_bad_extra_args }},
       link_ping_extra_args token(s) overriding a templated flag:

@@ -113,12 +113,30 @@ func (r *Rotator) rotateLocked() error {
 		}
 		return fmt.Errorf("close log file before rotation: %w", closeErr)
 	}
-	backup := r.uniqueBackupPath(clock)
-	rename := r.renameFn
-	if rename == nil {
-		rename = os.Rename
+	var err error
+	if r.renameFn != nil {
+		backup := r.uniqueBackupPath(clock)
+		err = r.renameFn(r.path, backup)
+	} else {
+		base := r.backupPath(clock)
+		err = renameNoReplace(r.path, base)
+		if errors.Is(err, os.ErrExist) {
+			err = fmt.Errorf("rotate log file: no free backup name for %s", base)
+			for i := 1; i <= 1000; i++ {
+				cand := fmt.Sprintf("%s.%d", base, i)
+				candErr := renameNoReplace(r.path, cand)
+				if candErr == nil {
+					err = nil
+					break
+				}
+				if !errors.Is(candErr, os.ErrExist) {
+					err = candErr
+					break
+				}
+			}
+		}
 	}
-	if err := rename(r.path, backup); err != nil {
+	if err != nil {
 		// Reopen so logging survives a transient rename failure (e.g. Windows
 		// ERROR_SHARING_VIOLATION).
 		if f, size, _, rerr := OpenFile(r.path); rerr == nil {

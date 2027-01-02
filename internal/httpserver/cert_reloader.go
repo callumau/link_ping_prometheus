@@ -76,6 +76,8 @@ func readTrustedPairFile(path string, secret bool) ([]byte, error) {
 type certFingerprint struct {
 	certMod, keyMod   time.Time
 	certSize, keySize int64
+	certDev, certIno  uint64
+	keyDev, keyIno    uint64
 }
 
 // fingerprintCertPair uses Lstat, not Stat: a planted symlink must be
@@ -89,9 +91,13 @@ func fingerprintCertPair(certPath, keyPath string) (certFingerprint, error) {
 	if err != nil {
 		return certFingerprint{}, err
 	}
+	certDev, certIno := fileIdentity(certInfo)
+	keyDev, keyIno := fileIdentity(keyInfo)
 	return certFingerprint{
 		certMod: certInfo.ModTime(), certSize: certInfo.Size(),
+		certDev: certDev, certIno: certIno,
 		keyMod: keyInfo.ModTime(), keySize: keyInfo.Size(),
+		keyDev: keyDev, keyIno: keyIno,
 	}, nil
 }
 

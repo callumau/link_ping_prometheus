@@ -240,6 +240,9 @@ type echoLoop struct {
 	expectedSize     int
 	onFirstEcho      func()
 	firstEchoSeen    bool
+
+	maxSentSeq    atomic.Uint64
+	minPendingSeq atomic.Uint64
 }
 
 func newEchoLoop(
@@ -261,7 +264,7 @@ func newEchoLoop(
 	if len(onFirstEcho) > 0 {
 		firstEcho = onFirstEcho[0]
 	}
-	return &echoLoop{
+	l := &echoLoop{
 		ctx:          ctx,
 		conn:         conn,
 		cfg:          cfg,
@@ -280,6 +283,9 @@ func newEchoLoop(
 		expectedSize: expectedSize,
 		onFirstEcho:  firstEcho,
 	}
+	l.maxSentSeq.Store(state.seq)
+	l.minPendingSeq.Store(state.seq + 1)
+	return l
 }
 
 // run runs the probe loop: per interval it drains responses, sweeps timed-out
@@ -414,6 +420,9 @@ func (l *echoLoop) drainResponses() {
 			}
 			l.markEchoReceived(resp.recvAt)
 		default:
+			if len(l.pending) == 0 {
+				l.minPendingSeq.Store(l.state.seq + 1)
+			}
 			return
 		}
 	}
@@ -436,6 +445,7 @@ func (l *echoLoop) markEchoReceived(recvAt time.Time) {
 
 func (l *echoLoop) sweepTimeouts(now time.Time, timeout time.Duration) {
 	var timeoutOccurred bool
+	var minPending uint64
 	if len(l.pending) > 0 {
 		for s, st := range l.pending {
 			if probeExpired(now, st.sentAt, timeout) {
@@ -444,8 +454,15 @@ func (l *echoLoop) sweepTimeouts(now time.Time, timeout time.Duration) {
 				delete(l.pending, s)
 				timeoutOccurred = true
 				l.state.consecutiveMisses++
+			} else if minPending == 0 || s < minPending {
+				minPending = s
 			}
 		}
+	}
+	if len(l.pending) == 0 {
+		l.minPendingSeq.Store(l.state.seq + 1)
+	} else {
+		l.minPendingSeq.Store(minPending)
 	}
 
 	if timeoutOccurred && l.cfg.Adaptive {
@@ -495,6 +512,7 @@ func (l *echoLoop) sendProbe(timeout time.Duration) {
 
 	// Send first, then register: a failed write can never orphan an inflight
 	// increment. The deadline bounds a write a saturated send buffer would block.
+	l.maxSentSeq.Store(seq)
 	_ = l.conn.SetWriteDeadline(clampDeadline(l.ctx, sentAt, timeout))
 	if _, err := l.conn.Write(l.buf); err != nil {
 		l.writeFails++
@@ -537,6 +555,7 @@ func (l *echoLoop) flushPending() {
 		l.m.inflight.Sub(float64(n))
 		l.pending = make(map[uint64]sentStamp)
 	}
+	l.minPendingSeq.Store(l.state.seq + 1)
 }
 
 func (l *echoLoop) handleReaderDead(timeout time.Duration) error {

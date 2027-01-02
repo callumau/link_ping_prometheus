@@ -181,14 +181,14 @@ type windowsICMPConn struct {
 	readWakeMu sync.Mutex
 	readWake   chan struct{}
 
-	readDeadline  atomic.Int64
-	writeDeadline atomic.Int64
+	readDeadline  atomic.Pointer[time.Time]
+	writeDeadline atomic.Pointer[time.Time]
 }
 
 func (c *windowsICMPConn) writeTimeoutMs() uint32 {
 	timeout := time.Second
-	if dl := c.writeDeadline.Load(); dl != 0 {
-		timeout = time.Until(time.Unix(0, dl))
+	if dl := c.writeDeadline.Load(); dl != nil {
+		timeout = time.Until(*dl)
 		if timeout < 100*time.Millisecond {
 			timeout = 100 * time.Millisecond
 		}
@@ -385,8 +385,8 @@ func (c *windowsICMPConn) Write(b []byte) (int, error) {
 
 	var timer *time.Timer
 	var timerC <-chan time.Time
-	if dl := c.writeDeadline.Load(); dl != 0 {
-		d := time.Until(time.Unix(0, dl))
+	if dl := c.writeDeadline.Load(); dl != nil {
+		d := time.Until(*dl)
 		if d <= 0 {
 			return 0, os.ErrDeadlineExceeded
 		}
@@ -462,8 +462,8 @@ func (c *windowsICMPConn) Read(b []byte) (int, error) {
 		dl := c.readDeadline.Load()
 		var timer *time.Timer
 		var timerC <-chan time.Time
-		if dl != 0 {
-			d := time.Until(time.Unix(0, dl))
+		if dl != nil {
+			d := time.Until(*dl)
 			if d <= 0 {
 				return 0, os.ErrDeadlineExceeded
 			}
@@ -506,27 +506,27 @@ func (c *windowsICMPConn) Close() error {
 func (c *windowsICMPConn) LocalAddr() net.Addr  { return &net.IPAddr{} }
 func (c *windowsICMPConn) RemoteAddr() net.Addr { return c.remote }
 
-func deadlineNanos(t time.Time) int64 {
+func deadlinePtr(t time.Time) *time.Time {
 	if t.IsZero() {
-		return 0
+		return nil
 	}
-	return t.UnixNano()
+	return &t
 }
 
 func (c *windowsICMPConn) SetDeadline(t time.Time) error {
-	ns := deadlineNanos(t)
-	c.readDeadline.Store(ns)
-	c.writeDeadline.Store(ns)
+	dl := deadlinePtr(t)
+	c.readDeadline.Store(dl)
+	c.writeDeadline.Store(dl)
 	c.wakeRead()
 	return nil
 }
 func (c *windowsICMPConn) SetReadDeadline(t time.Time) error {
-	c.readDeadline.Store(deadlineNanos(t))
+	c.readDeadline.Store(deadlinePtr(t))
 	c.wakeRead()
 	return nil
 }
 func (c *windowsICMPConn) SetWriteDeadline(t time.Time) error {
-	c.writeDeadline.Store(deadlineNanos(t))
+	c.writeDeadline.Store(deadlinePtr(t))
 	return nil
 }
 

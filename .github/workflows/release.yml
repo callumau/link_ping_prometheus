@@ -183,7 +183,7 @@ jobs:
           WINDOWS_SIGN_PFX: ${{ vars.WINDOWS_AUTHENTICODE == 'true' && format('{0}/windows-sign.pfx', runner.temp) || '' }}
           WINDOWS_SIGN_PFX_PASS: ${{ secrets.WINDOWS_SIGN_PFX_PASS }}
           WINDOWS_SIGN_REQUIRED: ${{ vars.WINDOWS_AUTHENTICODE == 'true' && '1' || '0' }}
-          WINDOWS_SIGN_TS: ${{ vars.WINDOWS_SIGN_TS || 'http://timestamp.digicert.com' }}
+          WINDOWS_SIGN_TS: ${{ vars.WINDOWS_SIGN_TS || 'https://timestamp.digicert.com' }}
           WINDOWS_SIGN_DESC: Link Ping Prometheus
           WINDOWS_SIGN_URL: https://github.com/callumau/link_ping_prometheus
 
