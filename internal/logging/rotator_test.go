@@ -230,3 +230,41 @@ func TestRotatorDoesNotClobberExistingBackupPath(t *testing.T) {
 		t.Fatalf("rotated backup %s has unexpected content %q", rotated, data)
 	}
 }
+
+// TestRenameNoReplaceRefusesExisting directly pins renameNoReplace's atomic
+// no-replace contract: pre-existing regular files and symlinks at newpath must
+// return os.ErrExist and leave both source and destination untouched.
+func TestRenameNoReplaceRefusesExisting(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src.log")
+	dst := filepath.Join(dir, "dst.log")
+	if err := os.WriteFile(src, []byte("new-log"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dst, []byte("existing"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := renameNoReplace(src, dst)
+	if !errors.Is(err, os.ErrExist) {
+		t.Fatalf("renameNoReplace onto existing file: err=%v, want os.ErrExist", err)
+	}
+	if data, err := os.ReadFile(src); err != nil || string(data) != "new-log" {
+		t.Fatalf("source altered after refused rename: %q err=%v", data, err)
+	}
+	if data, err := os.ReadFile(dst); err != nil || string(data) != "existing" {
+		t.Fatalf("destination clobbered after refused rename: %q err=%v", data, err)
+	}
+	if runtime.GOOS != "windows" {
+		linkDst := filepath.Join(dir, "link.log")
+		if err := os.Symlink(dst, linkDst); err != nil {
+			t.Fatal(err)
+		}
+		err = renameNoReplace(src, linkDst)
+		if !errors.Is(err, os.ErrExist) {
+			t.Fatalf("renameNoReplace onto existing symlink: err=%v, want os.ErrExist", err)
+		}
+		if fi, err := os.Lstat(linkDst); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("symlink was clobbered: fi=%v err=%v", fi, err)
+		}
+	}
+}

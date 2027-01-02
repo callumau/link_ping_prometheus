@@ -65,7 +65,7 @@ signing needs a certificate, which is an operator secret.
 | `WINDOWS_SIGN_PFX` | PKCS#12 bundle with the leaf certificate and key (used by the workflow) |
 | `WINDOWS_SIGN_PFX_PASS` | its password |
 | `WINDOWS_SIGN_CERT` / `WINDOWS_SIGN_KEY` | PEM pair, alternative to the PFX |
-| `WINDOWS_SIGN_TS` | RFC 3161 timestamp URL (default `http://timestamp.digicert.com`; empty disables) |
+| `WINDOWS_SIGN_TS` | RFC 3161 timestamp URL (default `https://timestamp.digicert.com`; empty disables) |
 | `WINDOWS_SIGN_REQUIRED` | `1` = fail instead of no-op when unconfigured |
 | `WINDOWS_SIGN_DESC` / `WINDOWS_SIGN_URL` | text shown in the UAC/SmartScreen prompt |
 

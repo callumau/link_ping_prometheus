@@ -456,9 +456,9 @@ func TestAnsibleGuardrailsRejectShellMetacharacters(t *testing.T) {
 }
 
 // TestAnsibleGuardrailsValidateWindowsPathVars pins the Windows deployment
-// variables interpolated into win_shell/PowerShell/SCM command lines: quotes and
-// shell/PowerShell metacharacters must be refused while Windows backslashes
-// remain allowed.
+// variables interpolated into win_shell/PowerShell/SCM command lines: quotes,
+// newlines, and shell/PowerShell metacharacters must be refused while Windows
+// backslashes remain allowed in path variables.
 func TestAnsibleGuardrailsValidateWindowsPathVars(t *testing.T) {
 	guard := readDeploymentFile(t, "deploy/ansible/tasks/guardrails.yml")
 	for _, v := range []string{
@@ -466,13 +466,20 @@ func TestAnsibleGuardrailsValidateWindowsPathVars(t *testing.T) {
 		"link_ping_log_dir",
 		"link_ping_win_pull_dir",
 		"link_ping_win_pull_work",
-		"link_ping_service_name",
 		"link_ping_config_key_path_win",
 	} {
-		needle := "(" + v + " | default('')) is not search('[`$;|&<>()\\'\"]')"
+		needle := "(" + v + " | default('')) is not search('[\\r\\n`$;|&<>()\\'\"]')"
 		mustContain(t, "deploy/ansible/tasks/guardrails.yml", guard, needle,
-			"guardrails must reject quotes/metacharacters in "+v+" while allowing backslashes")
+			"guardrails must reject newlines/quotes/metacharacters in "+v+" while allowing backslashes")
 	}
+	for _, v := range []string{"link_ping_service_name", "link_ping_config_pull_task"} {
+		mustContain(t, "deploy/ansible/tasks/guardrails.yml", guard, "("+v+" | default('')) is not search('\\s')",
+			"guardrails must reject whitespace/newlines in "+v)
+		mustContain(t, "deploy/ansible/tasks/guardrails.yml", guard, "("+v+" | default('')) is not search('[`$;|&<>()\\'\"\\\\\\\\]')",
+			"guardrails must reject metacharacters/quotes/backslashes in "+v)
+	}
+	mustContain(t, "deploy/ansible/tasks/guardrails.yml", guard, "link_ping_mode in ['server', 'client', 'both', 'probe']",
+		"guardrails must constrain link_ping_mode to valid modes")
 }
 
 // TestPullScriptsRejectOptionLikeAndTraversingArgs pins the argument-injection
@@ -498,7 +505,7 @@ func TestPullScriptsRejectOptionLikeAndTraversingArgs(t *testing.T) {
 // TestSigningTimestampUsesHTTPS pins the RFC 3161 timestamp endpoint: plaintext
 // HTTP can be tampered with or stripped by a network attacker.
 func TestSigningTimestampUsesHTTPS(t *testing.T) {
-	for _, path := range []string{"installer/windows/sign-windows.sh", ".github/workflows/release.yml"} {
+	for _, path := range []string{"installer/windows/sign-windows.sh", ".github/workflows/release.yml", "docs/release-signing.md"} {
 		body := readDeploymentFile(t, path)
 		mustContain(t, path, body, "https://timestamp.digicert.com", "signing timestamp URL must use HTTPS")
 		mustNotContain(t, path, body, "http://timestamp.digicert.com", "plaintext signing timestamp URL must not remain")

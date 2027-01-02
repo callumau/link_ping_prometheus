@@ -178,22 +178,37 @@
     })
 
     const cleanName = (v, fallback) => {
-      const s = (v || '').trim().replace(/[^A-Za-z0-9_-]/g, '')
+      const s = (v || '').trim().replace(/[^A-Za-z0-9_-]/g, '').replace(/^-+/, '')
       return s.slice(0, 48) || fallback
     }
     const cleanHost = (v, fallback) => {
-      const s = (v || '').trim().replace(/[^A-Za-z0-9.:[\]-]/g, '')
+      const s = (v || '').trim()
+        .replace(/^\[(.*)\]$/, '$1')
+        .replace(/[^A-Za-z0-9.:-]/g, '')
+        .replace(/^-+/, '')
       return s || fallback
+    }
+    const isIPLiteral = s => {
+      // IPv4 dotted quad or IPv6 hex/colon literal (basic client-side check)
+      if (/^(\d{1,3}\.){3}\d{1,3}$/.test(s)) {
+        return s.split('.').every(o => Number(o) >= 0 && Number(o) <= 255)
+      }
+      return s.includes(':') && /^[0-9a-fA-F:]+$/.test(s)
     }
     const hostPort = (host, port) => {
       if (host.includes(':') && !host.startsWith('[')) return `[${host}]:${port}`
       return `${host}:${port}`
     }
+    const winSecretBlock = () =>
+      `$k = 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\link_ping_prometheus'\n` +
+      `$acl = Get-Acl -LiteralPath $k\n` +
+      `$acl.SetSecurityDescriptorSddlForm('D:P(A;CI;KA;;;SY)(A;CI;KA;;;BA)(A;;KA;;;SY)(A;;KA;;;BA)')\n` +
+      `Set-Acl -LiteralPath $k -AclObject $acl\n` +
+      `Set-ItemProperty -Path $k -Name Environment -Type MultiString -Value @('LINK_PING_ECHO_SECRET=<PASTE_SECRET>')`
 
     function renderBuilder() {
       const rawInputs = [elSource.value, elPeerName.value, elPeerIP.value, elLocalIP.value].join(' ')
-      const hadUnsafe = /[`$;|&<>'"\\\s]/.test(rawInputs.trim())
-      elWarn.classList.toggle('show', hadUnsafe)
+      const hadUnsafe = /[`$;|&<>'"\\\s\[\]]/.test(rawInputs.trim()) || /(^|\s)-/.test(rawInputs.trim())
 
       const pattern = elPattern.value
       const os = elOS.value
@@ -201,12 +216,24 @@
       const peerName = cleanName(elPeerName.value, 'mel-dc-01')
       const peerIP = cleanHost(elPeerIP.value, pattern === 'icmp-single' || pattern === 'icmp-probe' ? '1.1.1.1' : '198.51.100.11')
       const localIP = cleanHost(elLocalIP.value, '198.51.100.10')
+      const needsAllowIP = pattern === 'p2p' || pattern === 'hybrid'
+      const nonIPPeer = needsAllowIP && !isIPLiteral(peerIP)
+
+      if (hadUnsafe || nonIPPeer) {
+        elWarn.textContent = nonIPPeer
+          ? 'Note: -allow requires an IP literal (not a hostname). Replace Remote Peer IP with the peer\'s IPv4/IPv6 address before running.'
+          : 'Shell/PowerShell metacharacters, brackets, leading dashes, or spaces were stripped automatically to keep generated commands safe.'
+        elWarn.classList.add('show')
+      } else {
+        elWarn.classList.remove('show')
+      }
+
       const usePayload = elPayload.checked
       const useProbe = elProbe.checked || pattern === 'icmp-probe'
       const useCheck = elCheck.checked
 
       const payloadFlag = usePayload ? ' -payload=128' : ''
-      const probeFlag = (elProbe.checked && pattern !== 'icmp-probe' && pattern !== 'icmp-single') ? ' -probe-endpoint' : ''
+      const probeFlag = (elProbe.checked && pattern !== 'icmp-probe') ? ' -probe-endpoint' : ''
       const peerAddr = hostPort(peerIP, 4000)
 
       let cmds = ''
@@ -218,19 +245,19 @@
         why = `Configures authenticated Point-to-Point UDP echo between ${source} (${localIP}) and ${peerName} (${peerIP}) with a fail-closed -allow list, full-frame HMAC-SHA256 via environment variable, and localhost-only /metrics.`
         if (os === 'linux') {
           const checkLine = useCheck
-            ? `\n# Dry-run validate before starting the service\nLINK_PING_ECHO_SECRET="<PASTE_SECRET>" /usr/local/bin/link_ping_prometheus -check-config \\\n  -mode=both -listen=:4000 -allow=${peerIP} -target=${peerAddr} -source=${source}${payloadFlag}${probeFlag} -metrics=127.0.0.1:2112\n`
+            ? `\n# Dry-run validate before starting the service\nLINK_PING_ECHO_SECRET="<PASTE_SECRET>" /usr/local/bin/link_ping_prometheus -check-config \\\n  -mode=both -listen=:4000 -allow="${peerIP}" -target="${peerAddr}" -source="${source}"${payloadFlag}${probeFlag} -metrics=127.0.0.1:2112\n`
             : ''
-          cmds = `# 1. Generate one shared 32-byte HMAC secret (use the exact same value on both hosts)\nopenssl rand -hex 32\n\n# 2. On ${source} (${localIP}): open UDP/4000 strictly from ${peerIP}\nsudo ufw allow from ${peerIP} to any port 4000 proto udp\n${checkLine}\n# 3. Write protected (0600) systemd environment file\nsudo tee /etc/link_ping_prometheus.env >/dev/null <<'EOF'\nOPTIONS="-mode=both -listen=:4000 -allow=${peerIP} -target=${peerAddr} -source=${source}${payloadFlag}${probeFlag} -metrics=127.0.0.1:2112"\nLINK_PING_ECHO_SECRET=<PASTE_SECRET>\nEOF\nsudo chmod 600 /etc/link_ping_prometheus.env\nsudo systemctl enable --now link_ping_prometheus\n\n# 4. On ${peerName} (${peerIP}): mirror with -allow=${localIP} -target=${hostPort(localIP, 4000)} -source=${peerName}\n# 5. Verify live version & link_up\ncurl -s http://127.0.0.1:2112/status`
+          cmds = `# 1. Generate one shared 32-byte HMAC secret (use the exact same value on both hosts)\nopenssl rand -hex 32\n\n# 2. On ${source} (${localIP}): open UDP/4000 strictly from ${peerIP}\nsudo ufw allow from '${peerIP}' to any port 4000 proto udp\n${checkLine}\n# 3. Write protected (0600) systemd environment file\nsudo tee /etc/link_ping_prometheus.env >/dev/null <<'EOF'\nOPTIONS="-mode=both -listen=:4000 -allow=${peerIP} -target=${peerAddr} -source=${source}${payloadFlag}${probeFlag} -metrics=127.0.0.1:2112"\nLINK_PING_ECHO_SECRET=<PASTE_SECRET>\nEOF\nsudo chmod 600 /etc/link_ping_prometheus.env\nsudo systemctl enable --now link_ping_prometheus\n\n# 4. On ${peerName} (${peerIP}): mirror with -allow=${localIP} -target=${hostPort(localIP, 4000)} -source=${peerName}\n# 5. Verify live version & link_up\ncurl -s http://127.0.0.1:2112/status`
         } else if (os === 'windows') {
           const checkLine = useCheck
-            ? `\n# Dry-run validate before installing into Windows SCM\n$env:LINK_PING_ECHO_SECRET = '<PASTE_SECRET>'\n& $exe -check-config -mode=both -listen=:4000 -allow=${peerIP} -target=${peerAddr} -source=${source}${payloadFlag}${probeFlag} -metrics=127.0.0.1:2112\nRemove-Item Env:LINK_PING_ECHO_SECRET\n`
+            ? `\n# Dry-run validate before installing into Windows SCM\n$env:LINK_PING_ECHO_SECRET = '<PASTE_SECRET>'\n& $exe -check-config -mode=both -listen=:4000 -allow='${peerIP}' -target='${peerAddr}' -source='${source}'${payloadFlag}${probeFlag} -metrics=127.0.0.1:2112\nRemove-Item Env:LINK_PING_ECHO_SECRET\n`
             : ''
-          cmds = `# 1. Generate one shared 32-byte HMAC secret (elevated PowerShell)\n$b = New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Fill($b)\n($b | ForEach-Object { $_.ToString('x2') }) -join ''\n\n# 2. Open UDP/4000 strictly from ${peerIP}\nNew-NetFirewallRule -DisplayName "Link Monitor UDP Echo" -Direction Inbound -Protocol UDP -LocalPort 4000 -RemoteAddress ${peerIP} -Action Allow\n\n$exe = "C:\\Program Files\\link_ping_prometheus\\link_ping_prometheus.exe"\n$log = "C:\\ProgramData\\link_ping_prometheus\\logs\\service.log"\n${checkLine}\n# 3. Install hardened service (credentials live only in protected SCM Environment)\n& $exe -mode=both -listen=:4000 -allow=${peerIP} -target=${peerAddr} -source=${source}${payloadFlag}${probeFlag} -metrics=127.0.0.1:2112 -log-file="$log" -svc=install\n\n$k = 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\link_ping_prometheus'\n$acl = Get-Acl -LiteralPath $k\n$acl.SetSecurityDescriptorSddlForm('D:P(A;CI;KA;;;SY)(A;CI;KA;;;BA)(A;;KA;;;SY)(A;;KA;;;BA)')\nSet-Acl -LiteralPath $k -AclObject $acl\nSet-ItemProperty -Path $k -Name Environment -Type MultiString -Value @('LINK_PING_ECHO_SECRET=<PASTE_SECRET>')\n\nStart-Service link_ping_prometheus\nInvoke-RestMethod http://127.0.0.1:2112/status`
+          cmds = `# 1. Generate one shared 32-byte HMAC secret (elevated PowerShell)\n$b = New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Fill($b)\n($b | ForEach-Object { $_.ToString('x2') }) -join ''\n\n# 2. Open UDP/4000 strictly from ${peerIP}\nNew-NetFirewallRule -DisplayName "Link Monitor UDP Echo" -Direction Inbound -Protocol UDP -LocalPort 4000 -RemoteAddress '${peerIP}' -Action Allow\n\n$exe = "C:\\Program Files\\link_ping_prometheus\\link_ping_prometheus.exe"\n$log = "C:\\ProgramData\\link_ping_prometheus\\logs\\service.log"\n${checkLine}\n# 3. Install hardened service (credentials live only in protected SCM Environment)\n& $exe -mode=both -listen=:4000 -allow='${peerIP}' -target='${peerAddr}' -source='${source}'${payloadFlag}${probeFlag} -metrics=127.0.0.1:2112 -log-file="$log" -svc=install\n\n${winSecretBlock()}\n\nStart-Service link_ping_prometheus\nInvoke-RestMethod http://127.0.0.1:2112/status`
         } else {
           const checkLine = useCheck
-            ? `/usr/local/bin/link_ping_prometheus -check-config -mode=both -listen=:4000 -allow=${peerIP} -target=${peerAddr} -source=${source}${payloadFlag}${probeFlag} -metrics=127.0.0.1:2112\n`
+            ? `/usr/local/bin/link_ping_prometheus -check-config -mode=both -listen=:4000 -allow="${peerIP}" -target="${peerAddr}" -source="${source}"${payloadFlag}${probeFlag} -metrics=127.0.0.1:2112\n`
             : ''
-          cmds = `# 1. Generate a shared 32-byte HMAC secret (use same secret on both hosts)\nopenssl rand -hex 32\n\n# 2. Validate and start on ${source}\nexport LINK_PING_ECHO_SECRET="<PASTE_SECRET>"\n${checkLine}/usr/local/bin/link_ping_prometheus -mode=both -listen=:4000 -allow=${peerIP} -target=${peerAddr} -source=${source}${payloadFlag}${probeFlag} -metrics=127.0.0.1:2112`
+          cmds = `# 1. Generate a shared 32-byte HMAC secret (use same secret on both hosts)\nopenssl rand -hex 32\n\n# 2. Validate and start on ${source}\nexport LINK_PING_ECHO_SECRET="<PASTE_SECRET>"\n${checkLine}/usr/local/bin/link_ping_prometheus -mode=both -listen=:4000 -allow="${peerIP}" -target="${peerAddr}" -source="${source}"${payloadFlag}${probeFlag} -metrics=127.0.0.1:2112`
         }
       } else if (pattern === 'hybrid') {
         targetsJSON = JSON.stringify([
@@ -241,38 +268,42 @@
         why = `Runs one service on ${source} combining authenticated P2P UDP probing to ${peerName} with continuous agentless ICMP fallback to upstream gateways/DNS, with zero-downtime targets.json hot reload.`
         if (os === 'linux') {
           const checkLine = useCheck
-            ? `LINK_PING_ECHO_SECRET="<PASTE_SECRET>" /usr/local/bin/link_ping_prometheus -check-config \\\n  -mode=both -listen=:4000 -allow=${peerIP} -targets=/etc/link_ping/targets.json -targets-reload-interval=30s -source=${source}${payloadFlag}${probeFlag} -metrics=127.0.0.1:2112\n`
+            ? `LINK_PING_ECHO_SECRET="<PASTE_SECRET>" /usr/local/bin/link_ping_prometheus -check-config \\\n  -mode=both -listen=:4000 -allow="${peerIP}" -targets=/etc/link_ping/targets.json -targets-reload-interval=30s -source="${source}"${payloadFlag}${probeFlag} -metrics=127.0.0.1:2112\n`
             : ''
-          cmds = `# 1. Enable unprivileged ICMP sockets for nobody\necho "net.ipv4.ping_group_range = 0 2147483647" | sudo tee /etc/sysctl.d/99-link-ping-icmp.conf\nsudo sysctl --system\n\n# 2. Save the targets.json tab into /etc/link_ping/targets.json (chmod 644, owned by root)\nsudo install -d -m 0755 /etc/link_ping\n${checkLine}\n# 3. Configure systemd environment file\nsudo tee /etc/link_ping_prometheus.env >/dev/null <<'EOF'\nOPTIONS="-mode=both -listen=:4000 -allow=${peerIP} -targets=/etc/link_ping/targets.json -targets-reload-interval=30s -source=${source}${payloadFlag}${probeFlag} -metrics=127.0.0.1:2112"\nLINK_PING_ECHO_SECRET=<PASTE_SECRET>\nEOF\nsudo chmod 600 /etc/link_ping_prometheus.env\nsudo systemctl enable --now link_ping_prometheus`
+          cmds = `# 1. Generate a shared 32-byte HMAC secret (use same secret on ${peerName})\nopenssl rand -hex 32\n\n# 2. Enable unprivileged ICMP sockets for nobody and open UDP/4000 from ${peerIP}\necho "net.ipv4.ping_group_range = 0 2147483647" | sudo tee /etc/sysctl.d/99-link-ping-icmp.conf\nsudo sysctl --system\nsudo ufw allow from '${peerIP}' to any port 4000 proto udp\n\n# 3. Save the targets.json tab into /etc/link_ping/targets.json (chmod 644, owned by root)\nsudo install -d -m 0755 /etc/link_ping\n${checkLine}\n# 4. Configure systemd environment file\nsudo tee /etc/link_ping_prometheus.env >/dev/null <<'EOF'\nOPTIONS="-mode=both -listen=:4000 -allow=${peerIP} -targets=/etc/link_ping/targets.json -targets-reload-interval=30s -source=${source}${payloadFlag}${probeFlag} -metrics=127.0.0.1:2112"\nLINK_PING_ECHO_SECRET=<PASTE_SECRET>\nEOF\nsudo chmod 600 /etc/link_ping_prometheus.env\nsudo systemctl enable --now link_ping_prometheus`
         } else if (os === 'windows') {
           const checkLine = useCheck
-            ? `$env:LINK_PING_ECHO_SECRET = '<PASTE_SECRET>'\n& $exe -check-config -mode=both -listen=:4000 -allow=${peerIP} -targets="$cfg" -targets-reload-interval=30s -source=${source}${payloadFlag}${probeFlag} -metrics=127.0.0.1:2112\nRemove-Item Env:LINK_PING_ECHO_SECRET\n`
+            ? `\n# Dry-run validate before installing into Windows SCM\n$env:LINK_PING_ECHO_SECRET = '<PASTE_SECRET>'\n& $exe -check-config -mode=both -listen=:4000 -allow='${peerIP}' -targets="$cfg" -targets-reload-interval=30s -source='${source}'${payloadFlag}${probeFlag} -metrics=127.0.0.1:2112\nRemove-Item Env:LINK_PING_ECHO_SECRET\n`
             : ''
-          cmds = `# Save targets.json tab to C:\\ProgramData\\link_ping_prometheus\\targets.json (SYSTEM/Admins owned)\n$exe = "C:\\Program Files\\link_ping_prometheus\\link_ping_prometheus.exe"\n$cfg = "C:\\ProgramData\\link_ping_prometheus\\targets.json"\n$log = "C:\\ProgramData\\link_ping_prometheus\\logs\\service.log"\n${checkLine}& $exe -mode=both -listen=:4000 -allow=${peerIP} -targets="$cfg" -targets-reload-interval=30s -source=${source}${payloadFlag}${probeFlag} -metrics=127.0.0.1:2112 -log-file="$log" -svc=install\nStart-Service link_ping_prometheus`
+          cmds = `# 1. Generate one shared 32-byte HMAC secret (use same secret on ${peerName})\n$b = New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Fill($b)\n($b | ForEach-Object { $_.ToString('x2') }) -join ''\n\n# 2. Open UDP/4000 strictly from ${peerIP}\nNew-NetFirewallRule -DisplayName "Link Monitor UDP Echo" -Direction Inbound -Protocol UDP -LocalPort 4000 -RemoteAddress '${peerIP}' -Action Allow\n\n# 3. Save targets.json tab to C:\\ProgramData\\link_ping_prometheus\\targets.json (SYSTEM/Admins owned)\n$exe = "C:\\Program Files\\link_ping_prometheus\\link_ping_prometheus.exe"\n$cfg = "C:\\ProgramData\\link_ping_prometheus\\targets.json"\n$log = "C:\\ProgramData\\link_ping_prometheus\\logs\\service.log"\n${checkLine}\n# 4. Install hardened service and store HMAC secret in protected SCM Environment\n& $exe -mode=both -listen=:4000 -allow='${peerIP}' -targets="$cfg" -targets-reload-interval=30s -source='${source}'${payloadFlag}${probeFlag} -metrics=127.0.0.1:2112 -log-file="$log" -svc=install\n\n${winSecretBlock()}\n\nStart-Service link_ping_prometheus\nInvoke-RestMethod http://127.0.0.1:2112/status`
         } else {
           const checkLine = useCheck
-            ? `/usr/local/bin/link_ping_prometheus -check-config -mode=both -listen=:4000 -allow=${peerIP} -targets=./targets.json -targets-reload-interval=30s -source=${source}${payloadFlag}${probeFlag} -metrics=127.0.0.1:2112\n`
+            ? `/usr/local/bin/link_ping_prometheus -check-config -mode=both -listen=:4000 -allow="${peerIP}" -targets=./targets.json -targets-reload-interval=30s -source="${source}"${payloadFlag}${probeFlag} -metrics=127.0.0.1:2112\n`
             : ''
-          cmds = `export LINK_PING_ECHO_SECRET="<PASTE_SECRET>"\n${checkLine}/usr/local/bin/link_ping_prometheus -mode=both -listen=:4000 -allow=${peerIP} -targets=./targets.json -targets-reload-interval=30s -source=${source}${payloadFlag}${probeFlag} -metrics=127.0.0.1:2112`
+          cmds = `# 1. Generate a shared 32-byte HMAC secret (use same secret on ${peerName})\nopenssl rand -hex 32\n\n# 2. Validate and start on ${source}\nexport LINK_PING_ECHO_SECRET="<PASTE_SECRET>"\n${checkLine}/usr/local/bin/link_ping_prometheus -mode=both -listen=:4000 -allow="${peerIP}" -targets=./targets.json -targets-reload-interval=30s -source="${source}"${payloadFlag}${probeFlag} -metrics=127.0.0.1:2112`
         }
       } else if (pattern === 'icmp-probe') {
         targetsJSON = `// No targets.json needed in -mode=probe — Grafana Alloy supplies targets dynamically via /probe?target=...&protocol=icmp.`
         why = `Runs localhost-only /probe mode on ${source}. Grafana Alloy drives continuous 500ms ICMP loops for any target in config.alloy and automatically evicts idle loops after 5 minutes.`
         if (os === 'linux') {
-          const checkLine = useCheck ? `/usr/local/bin/link_ping_prometheus -check-config -mode=probe -source=${source} -metrics=127.0.0.1:2112\n` : ''
+          const checkLine = useCheck ? `/usr/local/bin/link_ping_prometheus -check-config -mode=probe -source="${source}" -metrics=127.0.0.1:2112\n` : ''
           cmds = `echo "net.ipv4.ping_group_range = 0 2147483647" | sudo tee /etc/sysctl.d/99-link-ping-icmp.conf\nsudo sysctl --system\n${checkLine}sudo tee /etc/link_ping_prometheus.env >/dev/null <<'EOF'\nOPTIONS="-mode=probe -source=${source} -metrics=127.0.0.1:2112"\nEOF\nsudo chmod 600 /etc/link_ping_prometheus.env\nsudo systemctl enable --now link_ping_prometheus\n\n# Smoke-test continuous ICMP probing\ncurl -s 'http://127.0.0.1:2112/probe?target=${peerIP}&protocol=icmp&name=${peerName}' | grep -E '^link_(up|rtt_srtt)'`
         } else if (os === 'windows') {
-          cmds = `# MSI installs in -mode=probe on 127.0.0.1:2112 automatically — test immediately:\n(Invoke-WebRequest 'http://127.0.0.1:2112/probe?target=${peerIP}&protocol=icmp&name=${peerName}' -UseBasicParsing).Content`
+          const checkLine = useCheck
+            ? `& $exe -check-config -mode=probe -source='${source}' -metrics=127.0.0.1:2112\n`
+            : ''
+          cmds = `# Configure Windows service in -mode=probe on 127.0.0.1:2112 with -source=${source}\n$exe = "C:\\Program Files\\link_ping_prometheus\\link_ping_prometheus.exe"\n$log = "C:\\ProgramData\\link_ping_prometheus\\logs\\service.log"\n${checkLine}& $exe -mode=probe -source='${source}' -metrics=127.0.0.1:2112 -log-file="$log" -svc=install\nStart-Service link_ping_prometheus\n\n# Smoke-test continuous ICMP probing:\n(Invoke-WebRequest 'http://127.0.0.1:2112/probe?target=${peerIP}&protocol=icmp&name=${peerName}' -UseBasicParsing).Content`
         } else {
-          const checkLine = useCheck ? `/usr/local/bin/link_ping_prometheus -check-config -mode=probe -source=${source} -metrics=127.0.0.1:2112\n` : ''
-          cmds = `${checkLine}/usr/local/bin/link_ping_prometheus -mode=probe -source=${source} -metrics=127.0.0.1:2112 &\nsleep 1\ncurl -s 'http://127.0.0.1:2112/probe?target=${peerIP}&protocol=icmp&name=${peerName}' | grep -E '^link_(up|rtt_srtt)'`
+          const checkLine = useCheck ? `/usr/local/bin/link_ping_prometheus -check-config -mode=probe -source="${source}" -metrics=127.0.0.1:2112\n` : ''
+          cmds = `${checkLine}/usr/local/bin/link_ping_prometheus -mode=probe -source="${source}" -metrics=127.0.0.1:2112 &\nsleep 1\ncurl -s 'http://127.0.0.1:2112/probe?target=${peerIP}&protocol=icmp&name=${peerName}' | grep -E '^link_(up|rtt_srtt)'`
         }
       } else {
         targetsJSON = `// Single-target ICMP one-liner uses -target=${peerIP} -target-protocol=icmp (no JSON file required).`
         why = `Starts an immediate, unprivileged continuous ICMP probe loop to ${peerIP} using -target-protocol=icmp — ideal for quick link diagnostics without editing JSON or setting up /probe.`
         const bin = os === 'windows' ? '.\\link_ping_prometheus.exe' : '/usr/local/bin/link_ping_prometheus'
-        const checkLine = useCheck ? `${bin} -check-config -mode=client -target=${peerIP} -target-protocol=icmp -source=${source} -interval=1s -metrics=127.0.0.1:2112\n` : ''
-        cmds = `${checkLine}${bin} -mode=client -target=${peerIP} -target-protocol=icmp -source=${source} -interval=1s -metrics=127.0.0.1:2112`
+        const q = os === 'windows' ? "'" : '"'
+        const checkLine = useCheck ? `${bin} -check-config -mode=client -target=${q}${peerIP}${q} -target-protocol=icmp -source=${q}${source}${q} -interval=1s${probeFlag} -metrics=127.0.0.1:2112\n` : ''
+        cmds = `${checkLine}${bin} -mode=client -target=${q}${peerIP}${q} -target-protocol=icmp -source=${q}${source}${q} -interval=1s${probeFlag} -metrics=127.0.0.1:2112`
       }
 
       const alloyBlocks = []

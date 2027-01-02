@@ -201,8 +201,9 @@ ansible-playbook -i deploy/ansible/inventory.yml deploy/ansible/mesh.yml</code><
       <h2 id="triage">3. Dry-Run Validation (<code>-check-config</code>) &amp; Quick Diagnostic Triage</h2>
       <p>
         Before restarting a production service or pushing a new <code>targets.json</code> / TLS certificate, run
-        <code>-check-config</code> to validate every flag, file permission, TLS keypair, and allowlist offline without
-        binding any ports or writing to your log file:
+        <code>-check-config</code> to validate every flag, <code>targets.json</code> provenance and schema, TLS
+        certificate/key permissions and pairing, and allowlist offline without binding any ports or opening your log
+        file:
       </p>
       <pre><code># Print installed binary version, OS/arch, and Go toolchain
 link_ping_prometheus -version
@@ -214,7 +215,7 @@ LINK_PING_ECHO_SECRET="$SECRET" link_ping_prometheus -check-config \
 # Inspect live version, target RTT/loss/MTU, and Go heap/goroutine stats in one call
 curl -s http://127.0.0.1:2112/status</code></pre>
       <div class="why-box">
-        <strong>What this runs &amp; why:</strong> <code>-check-config</code> executes the exact same validation pipeline used by both live startup and <code>-svc=install</code> — it catches missing <code>-allow</code> lists, bad JSON syntax, unsafe file permissions/DACLs, or mismatched TLS certs before a service restart ever happens, and never echoes secret values to stdout.
+        <strong>What this runs &amp; why:</strong> <code>-check-config</code> executes the exact same validation pipeline used by both live startup and <code>-svc=install</code> — it catches missing <code>-allow</code> lists, bad JSON syntax, unsafe <code>targets.json</code> or TLS file permissions/DACLs, or mismatched TLS certs before a service restart ever happens, without opening <code>-log-file</code> or echoing secret values to stdout.
       </div>
 
       <div class="triage-grid">

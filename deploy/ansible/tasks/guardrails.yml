@@ -141,20 +141,30 @@
          | list }}
   ansible.builtin.assert:
     that:
+      - link_ping_mode in ['server', 'client', 'both', 'probe']
       - link_ping_allow is not search('\s')
       - link_ping_metrics_listen is not search('\s')
       - (link_ping_listen | default('')) is not search('\s')
+      - (link_ping_service_name | default('')) is not search('\s')
+      - (link_ping_config_pull_task | default('')) is not search('\s')
       - link_ping_allow is not search('[`$;|&<>()\'"\\\\]')
       - link_ping_metrics_listen is not search('[`$;|&<>()\'"\\\\]')
       - (link_ping_listen | default('')) is not search('[`$;|&<>()\'"\\\\]')
       - (link_ping_site_name | default('')) is not search('[`$;|&<>()\'"\\\\]')
-      - (link_ping_windows_install_dir | default('')) is not search('[`$;|&<>()\'"]')
-      - (link_ping_log_dir | default('')) is not search('[`$;|&<>()\'"]')
-      - (link_ping_win_pull_dir | default('')) is not search('[`$;|&<>()\'"]')
-      - (link_ping_win_pull_work | default('')) is not search('[`$;|&<>()\'"]')
-      - (link_ping_service_name | default('')) is not search('[`$;|&<>()\'"]')
-      - (link_ping_config_key_path_win | default('')) is not search('[`$;|&<>()\'"]')
-      - link_ping_extra_args is not search('[`$;|&<>()\'"]')
+      - (link_ping_windows_install_dir | default('')) is not search('[\r\n`$;|&<>()\'"]')
+      - (link_ping_log_dir | default('')) is not search('[\r\n`$;|&<>()\'"]')
+      - (link_ping_win_pull_dir | default('')) is not search('[\r\n`$;|&<>()\'"]')
+      - (link_ping_win_pull_work | default('')) is not search('[\r\n`$;|&<>()\'"]')
+      - (link_ping_service_name | default('')) is not search('[`$;|&<>()\'"\\\\]')
+      - (link_ping_config_pull_task | default('')) is not search('[`$;|&<>()\'"\\\\]')
+      - (link_ping_config_key_path_win | default('')) is not search('[\r\n`$;|&<>()\'"]')
+      - >-
+        ((link_ping_config_pull_minutes | default('') | string) | length == 0)
+        or ((link_ping_config_pull_minutes | string) is match('^[0-9]+$'))
+      - >-
+        ((link_ping_mesh_reload_interval | default('')) | length == 0)
+        or ((link_ping_mesh_reload_interval | default('')) is match('^[0-9]+(ns|us|µs|ms|s|m|h)+$'))
+      - link_ping_extra_args is not search('[\r\n`$;|&<>()\'"]')
       - >-
         not (link_ping_check_site_name_whitespace | default(false) | bool)
         or ((link_ping_site_name | default('')) is not search('\s'))

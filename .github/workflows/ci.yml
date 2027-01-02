@@ -136,6 +136,15 @@ jobs:
               ("service_name_quote", False, {
                   "link_ping_service_name": "link_ping'$(whoami)",
               }),
+              ("service_name_newline", False, {
+                  "link_ping_service_name": "link_ping\nStart-Process calc",
+              }),
+              ("pull_task_quote", False, {
+                  "link_ping_config_pull_task": "task\"; calc",
+              }),
+              ("bad_mode", False, {
+                  "link_ping_mode": "both; calc",
+              }),
           ]
 
           for pb_path in ["deploy/ansible/playbook.yml", "deploy/ansible/mesh.yml"]:
