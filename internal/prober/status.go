@@ -39,10 +39,31 @@ type TargetStatus struct {
 type StatusRegistry struct {
 	mu      sync.Mutex
 	targets map[string]TargetStatus
+	version string
 }
 
 func NewStatusRegistry() *StatusRegistry {
 	return &StatusRegistry{targets: make(map[string]TargetStatus)}
+}
+
+// SetVersion stores the build version reported by /status; nil-receiver safe.
+func (r *StatusRegistry) SetVersion(v string) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.version = v
+}
+
+// Version returns the build version reported by /status; nil-receiver safe.
+func (r *StatusRegistry) Version() string {
+	if r == nil {
+		return ""
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.version
 }
 
 // Update stores a snapshot keyed by target name; nil-receiver safe.
@@ -166,6 +187,7 @@ func ReadProcessStatus() ProcessStatus {
 }
 
 type statusResponse struct {
+	Version string         `json:"version,omitempty"`
 	Targets []TargetStatus `json:"targets"`
 	Process ProcessStatus  `json:"process"`
 }
@@ -177,6 +199,7 @@ func (r *StatusRegistry) Handler() http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		// Encode errors are not actionable and would spam per-scrape.
 		_ = json.NewEncoder(w).Encode(statusResponse{
+			Version: r.Version(),
 			Targets: r.Snapshot(),
 			Process: ReadProcessStatus(),
 		})

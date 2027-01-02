@@ -86,6 +86,9 @@ func WarnIgnoredFlags(mode string) {
 		if *Default.Targets != "" && *Default.Target != "" {
 			slog.Warn("-targets and -target are both set: -targets wins, -target is ignored")
 		}
+		if FlagWasSet("target-protocol") && (*Default.Targets != "" || *Default.Target == "") {
+			slog.Warn("-target-protocol set but ignored: it only applies to single -target (when -targets is used, set protocol per entry in JSON)")
+		}
 	case "probe":
 		if ResolveEchoSecretOld() != "" {
 			slog.Warn("-echo-secret-old set but ignored in probe mode: the old secret is only accepted by the echo server (server/both mode)")
@@ -105,12 +108,18 @@ func WarnIgnoredFlags(mode string) {
 		if *Default.Targets != "" {
 			slog.Warn("-targets set but ignored in probe mode: targets are supplied per request to /probe")
 		}
+		if FlagWasSet("target-protocol") {
+			slog.Warn("-target-protocol set but ignored in probe mode: protocol is supplied per request to /probe")
+		}
 		if FlagWasSet("targets-reload-interval") || *Default.TargetsReload != 0 {
 			slog.Warn("-targets-reload-interval set but ignored in probe mode: targets are supplied per request to /probe")
 		}
 	case "both":
 		if *Default.Targets != "" && *Default.Target != "" {
 			slog.Warn("-targets and -target are both set: -targets wins, -target is ignored")
+		}
+		if FlagWasSet("target-protocol") && (*Default.Targets != "" || *Default.Target == "") {
+			slog.Warn("-target-protocol set but ignored: it only applies to single -target (when -targets is used, set protocol per entry in JSON)")
 		}
 	case "server":
 		// Tag coverage is a client-side choice; the server accepts both.
@@ -144,6 +153,7 @@ var clientProbeFlags = []string{
 	"targets-reload-interval",
 	"mtu-sweep",
 	"dscp",
+	"target-protocol",
 }
 
 func sanitizeHostname(s string) string {
@@ -243,10 +253,14 @@ func BuildProberConfig() (prober.Config, error) {
 				return prober.Config{}, fmt.Errorf("load targets: %w", err)
 			}
 		} else if *Default.Target != "" {
-			if err := prober.ValidateTarget(*Default.Target); err != nil {
+			proto, err := prober.ParseProtocol(*Default.TargetProtocol)
+			if err != nil {
+				return prober.Config{}, fmt.Errorf("invalid -target-protocol: %w", err)
+			}
+			if err := prober.ValidateTargetForProtocol(*Default.Target, proto); err != nil {
 				return prober.Config{}, fmt.Errorf("invalid target: %w", err)
 			}
-			targets = []prober.Target{{Name: "default", Address: *Default.Target}}
+			targets = []prober.Target{{Name: "default", Address: *Default.Target, Protocol: proto}}
 		}
 	}
 	source, err := ResolveSource()

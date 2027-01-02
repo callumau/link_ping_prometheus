@@ -86,11 +86,14 @@ Free code signing provided by [SignPath.io](https://about.signpath.io), certific
 
 | Flag | Default | Description |
 | --- | --- | --- |
+| `-version` | `false` | Print version, OS/arch, and Go runtime version, then exit |
+| `-check-config` | `false` | Validate flags, targets file, TLS pair, and allowlist, print summary (no secrets), and exit |
 | `-mode` | `server` | Operation mode: `server`, `client`, `both` or `probe` |
 | `-listen` | `:4000` | Server: UDP listen address |
 | `-allow` | `""` | Server: fail-closed client IP/CIDR allowlist (max 256) |
 | `-allow-from-targets` | `false` | Server: derive allowlist from `-targets` (IP literals only) and skip `-source` |
-| `-target` | `""` | Client: single UDP target (`host:port`) |
+| `-target` | `""` | Client: single target address (`host:port` for UDP, or `host`/IP with `-target-protocol=icmp`) |
+| `-target-protocol` | `udp` | Client: probe protocol for single `-target` (`udp` or `icmp`) |
 | `-targets` | `""` | Client: path to JSON targets file (supports `"protocol": "udp"` or `"icmp"`) |
 | `-metrics` | `127.0.0.1:2112` | HTTP listener for `/metrics`, `/probe`, `/status`, `/readyz` |
 | `-interval` | `500ms` | Client: probe interval |

@@ -151,6 +151,31 @@ func TestStatusRegistryReflectsProbeLoop(t *testing.T) {
 	}
 }
 
+func TestStatusIncludesVersion(t *testing.T) {
+	reg := prober.NewStatusRegistry()
+	reg.SetVersion("v0.10.0-test")
+	rec := httptest.NewRecorder()
+	reg.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/status", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), `"version":"v0.10.0-test"`) {
+		t.Errorf("status JSON missing version: %s", rec.Body.String())
+	}
+}
+
+func TestStatusOmitsEmptyVersion(t *testing.T) {
+	reg := prober.NewStatusRegistry()
+	rec := httptest.NewRecorder()
+	reg.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/status", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), `"version"`) {
+		t.Errorf("status JSON must omit empty version: %s", rec.Body.String())
+	}
+}
+
 // TestStatusProcessSnapshot_CachedWithinTTL: runtime.ReadMemStats stops the
 // world, and /status is both unauthenticated (when no metrics credentials are
 // set) and uncapped, so the snapshot must not be re-read per request —

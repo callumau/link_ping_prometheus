@@ -48,6 +48,9 @@ type Flags struct {
 	ProbeAllow           *string
 	ProbeAllowRemote     *bool
 	ProbeWarmup          *time.Duration
+	Version              *bool
+	CheckConfig          *bool
+	TargetProtocol       *string
 }
 
 // Register binds every CLI flag onto fs and returns the populated pointers.
@@ -91,6 +94,9 @@ func Register(fs *flag.FlagSet) *Flags {
 		ProbeAllow:           fs.String("probe-allow", "", "Optional comma-separated IP/CIDR allowlist restricting destinations /probe may target"),
 		ProbeAllowRemote:     fs.Bool("probe-allow-remote", false, "Allow /probe when -metrics is bound to a non-loopback address (requires -metrics-user/-metrics-pass, TLS, and -probe-allow)"),
 		ProbeWarmup:          fs.Duration("probe-warmup", 1*time.Second, "Max time the first /probe scrape of a new target waits for an initial echo before responding (0 disables)"),
+		Version:              fs.Bool("version", false, "Print version information and exit"),
+		CheckConfig:          fs.Bool("check-config", false, "Validate flags, targets file, TLS certificate/key, and allowlist, print a resolved summary, and exit without binding ports"),
+		TargetProtocol:       fs.String("target-protocol", "udp", "Client: Probe protocol for single -target (udp or icmp)"),
 	}
 }
 

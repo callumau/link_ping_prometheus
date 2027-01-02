@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -134,7 +135,7 @@ func installServiceArgs() ([]string, error) {
 	var args []string
 	flag.Visit(func(f *flag.Flag) {
 		switch f.Name {
-		case "svc", "metrics-user", "metrics-pass", "echo-secret", "echo-secret-old":
+		case "svc", "version", "check-config", "metrics-user", "metrics-pass", "echo-secret", "echo-secret-old":
 			return
 		}
 		v := absolutizeFlagValue(f.Name, f.Value.String())
@@ -142,6 +143,56 @@ func installServiceArgs() ([]string, error) {
 	})
 	args = append(args, "-svc=run")
 	return args, nil
+}
+
+// CheckConfig validates the full runtime configuration and writes a resolved
+// summary to w without binding any ports. Secret values are never printed.
+func CheckConfig(w io.Writer, version string) error {
+	rc, err := resolveRuntimeConfig()
+	if err != nil {
+		return err
+	}
+	if _, err := net.ResolveTCPAddr("tcp", *config.Default.Metrics); err != nil {
+		return fmt.Errorf("invalid -metrics address: %w", err)
+	}
+	if rc.Mode == "server" || rc.Mode == "both" {
+		if _, err := net.ResolveUDPAddr("udp", *config.Default.Listen); err != nil {
+			return fmt.Errorf("invalid -listen address: %w", err)
+		}
+	}
+	udpCount, icmpCount := 0, 0
+	for _, t := range rc.Prober.Targets {
+		if t.EffectiveProtocol() == prober.ProtocolICMP {
+			icmpCount++
+		} else {
+			udpCount++
+		}
+	}
+	fmt.Fprintf(w, "Configuration OK (link_ping_prometheus %s)\n", version)
+	fmt.Fprintf(w, "  mode:     %s\n", rc.Mode)
+	fmt.Fprintf(w, "  source:   %s\n", rc.Source)
+	fmt.Fprintf(w, "  metrics:  %s (tls=%t, auth=%t, probe=%t)\n",
+		*config.Default.Metrics, rc.Startup.MetricsCert != "", rc.Startup.MetricsUser != "", config.ProbeEndpointEnabled())
+	if rc.Mode == "server" || rc.Mode == "both" {
+		hmacState := "disabled"
+		if rc.Startup.EchoSecret != "" {
+			hmacState = "enabled"
+		}
+		fmt.Fprintf(w, "  server:   %s (allowlist=%d entries, hmac=%s)\n",
+			*config.Default.Listen, rc.Allow.Len(), hmacState)
+	}
+	if rc.Mode == "client" || rc.Mode == "both" {
+		fmt.Fprintf(w, "  targets:  %d (%d udp, %d icmp)\n", len(rc.Prober.Targets), udpCount, icmpCount)
+	}
+	if config.ProbeEndpointEnabled() {
+		allowDesc := "any (loopback only)"
+		if rc.Startup.ProbeAllow != nil {
+			allowDesc = fmt.Sprintf("%d entries", rc.Startup.ProbeAllow.Len())
+		}
+		fmt.Fprintf(w, "  probe:    idle_ttl=%s max_targets=%d allowlist=%s\n",
+			*config.Default.ProbeIdleTTL, *config.Default.ProbeMaxTargets, allowDesc)
+	}
+	return nil
 }
 
 // runServiceInstall hands the validated argument array to install, so the array
@@ -313,6 +364,7 @@ func (p *Program) Run() error {
 
 	// Live per-target state for /status; always registered.
 	statusReg := prober.NewStatusRegistry()
+	statusReg.SetVersion(p.version)
 	cfg.Status = statusReg
 	// SIGHUP hot-reload (services poll instead); server mode loads no targets.
 	if mode != "server" && *config.Default.Targets != "" {

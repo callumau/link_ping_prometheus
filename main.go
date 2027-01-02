@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"runtime"
 	"runtime/debug"
 
 	"link_ping_prometheus/internal/config"
@@ -21,11 +22,27 @@ import (
 var version = "dev"
 
 func main() {
+	flag.Usage = func() {
+		out := flag.CommandLine.Output()
+		fmt.Fprintf(out, "link_ping_prometheus %s — continuous UDP echo & ICMP link monitor for Prometheus\n\n", version)
+		fmt.Fprintln(out, "Quick start:")
+		fmt.Fprintln(out, "  Echo server:      LINK_PING_ECHO_SECRET=<key> link_ping_prometheus -mode=server -allow=<client-ip>")
+		fmt.Fprintln(out, "  P2P UDP client:   LINK_PING_ECHO_SECRET=<key> link_ping_prometheus -mode=client -target=<server-ip>:4000")
+		fmt.Fprintln(out, "  Single ICMP:      link_ping_prometheus -mode=client -target=1.1.1.1 -target-protocol=icmp")
+		fmt.Fprintln(out, "  On-demand /probe: link_ping_prometheus -mode=probe -metrics=127.0.0.1:2112")
+		fmt.Fprintln(out, "  Dry-run check:    link_ping_prometheus -check-config -mode=both -targets=targets.json -allow-from-targets")
+		fmt.Fprintln(out, "\nFlags:")
+		flag.PrintDefaults()
+	}
 	flag.Parse()
+	f := config.Default
+	if *f.Version {
+		fmt.Printf("link_ping_prometheus %s (%s/%s, %s)\n", version, runtime.GOOS, runtime.GOARCH, runtime.Version())
+		return
+	}
 	if os.Getenv("GOMEMLIMIT") == "" {
 		debug.SetMemoryLimit(128 << 20)
 	}
-	f := config.Default
 	if *f.LogMaxSize < 0 || *f.LogMaxBackups < 0 || *f.LogMaxAge < 0 {
 		fmt.Fprintln(os.Stderr, "log rotation flags must be >= 0")
 		os.Exit(1)
@@ -37,6 +54,19 @@ func main() {
 	if err := config.ValidateLogRotationFlags(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
+	}
+	if *f.CheckConfig {
+		opts := &slog.HandlerOptions{Level: slog.LevelInfo}
+		if *f.JSONLogs {
+			slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, opts)))
+		} else {
+			slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, opts)))
+		}
+		if err := service.CheckConfig(os.Stdout, version); err != nil {
+			fmt.Fprintf(os.Stderr, "config check failed: %v\n", err)
+			os.Exit(1)
+		}
+		return
 	}
 
 	logW := io.Writer(os.Stdout)
