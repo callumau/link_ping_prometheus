@@ -123,6 +123,10 @@ jobs:
         # The full action SHA makes this line exceed the raw 80-col cap;
         # the reference is pinned and literal, so length is waived here.
         uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # yamllint disable-line rule:line-length
+        with:
+          # Pin the cosign binary version explicitly: this job holds
+          # contents:write and id-token:write.
+          cosign-release: v2.4.3
 
       # v7.2.3 (SHA-pinned for supply-chain safety)
       # Windows Authenticode signing is OFF unless the repository variable
@@ -283,7 +287,12 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Validate tag and fetch released Windows binary
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # yamllint disable-line rule:line-length
+        with:
+          cosign-release: v2.4.3
+
+      - name: Validate tag, verify signature & fetch released Windows binary
         shell: pwsh
         env:
           REF_NAME: ${{ github.ref_name }}
@@ -294,9 +303,27 @@ jobs:
           }
           $msiVersion = $Matches[1]
           $fileVersion = $env:REF_NAME.Substring(1)
-          gh release download $env:REF_NAME --pattern '*_Windows_x86_64.zip' --dir msi-stage
+          gh release download $env:REF_NAME --pattern '*_Windows_x86_64.zip' --pattern 'checksums.txt' --pattern 'checksums.txt.sigstore.json' --dir msi-stage
           $zip = Get-ChildItem -Path msi-stage -Filter '*_Windows_x86_64.zip' | Select-Object -First 1
           if (-not $zip) { throw "No Windows_x86_64.zip release asset found" }
+
+          # Verify checksums.txt against its keyless Sigstore bundle from THIS
+          # exact release workflow identity before trusting or extracting the zip.
+          $identity = "https://github.com/callumau/link_ping_prometheus/.github/workflows/release.yml@refs/tags/$env:REF_NAME"
+          cosign verify-blob --bundle msi-stage\checksums.txt.sigstore.json `
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com `
+            --certificate-identity $identity `
+            msi-stage\checksums.txt
+          if ($LASTEXITCODE -ne 0) { throw "Cosign verification of checksums.txt failed" }
+
+          $expectedLine = Select-String -Path msi-stage\checksums.txt -Pattern ([regex]::Escape($zip.Name) + '$') | Select-Object -First 1
+          if (-not $expectedLine) { throw "No checksum entry found for $($zip.Name)" }
+          $expectedHash = ($expectedLine.Line -split '\s+')[0].ToLowerInvariant()
+          $actualHash = (Get-FileHash -LiteralPath $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualHash -ne $expectedHash) {
+            throw "SHA-256 mismatch for $($zip.Name): expected=$expectedHash actual=$actualHash"
+          }
+
           Expand-Archive -Path $zip.FullName -DestinationPath msi-stage -Force
           $exe = Get-ChildItem -Path msi-stage -Recurse -Filter 'link_ping_prometheus.exe' | Select-Object -First 1
           if (-not $exe) { throw "link_ping_prometheus.exe not found in archive" }

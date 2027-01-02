@@ -112,10 +112,13 @@ export GIT_SSH_COMMAND
 
 # Repository-local configuration is executable content: core.fsmonitor is
 # spawned on fetch/reset and core.hooksPath selects hooks that run in the same
-# commands. Never point core.hooksPath inside $work (a commit with
-# .no-hooks/post-checkout would execute during clone); generate an
-# unpredictable, non-existent path outside the checkout instead.
-no_hooks=$(mktemp -u "${TMPDIR:-/tmp}/link_ping_no_hooks.XXXXXXXXXX" 2>/dev/null || printf '%s/link_ping_no_hooks.%s.%s' "${TMPDIR:-/tmp}" "$$" "$(date +%s 2>/dev/null || echo 0)")
+# commands. Pre-create an owner-only (0700 under umask 077) empty directory
+# outside the checkout and clean it up on exit, so no local user can race and
+# plant hooks at the path visible in /proc/<pid>/cmdline during git fetch.
+no_hooks=$(mktemp -d "${TMPDIR:-/tmp}/link_ping_no_hooks.XXXXXXXXXX") || die "cannot create isolated empty hooks directory"
+chmod 0700 "$no_hooks" || { rmdir "$no_hooks" 2>/dev/null || true; die "cannot chmod $no_hooks"; }
+cleanup_hooks() { rm -rf "$no_hooks"; }
+trap cleanup_hooks EXIT HUP INT TERM
 
 if [ -d "$work/.git" ]; then
     # Refuse a checkout this run does not own: a foreign owner can rewrite
@@ -150,14 +153,15 @@ else
 fi
 
 mkdir -p "$dest" || die "cannot create $dest"
+[ ! -L "$dest" ] || die "$dest is a symlink; refusing to install into it"
 
-# Install atomically: same directory, then rename. The agent (and the
-# reload reader) sees either the old file or the new one, never a partial
-# write. The temp name is dot-prefixed and removed on any failure.
-tmp=$dest/.$file.tmp.$$
-cp "$src" "$tmp" || die "cannot write $tmp"
+# Install atomically: same directory, then rename. Use mktemp (O_EXCL) so a
+# local user in a writable directory cannot pre-plant a symlink at a
+# predictable PID filename.
+tmp=$(mktemp "$dest/.$file.tmp.XXXXXX") || die "cannot create temp file in $dest"
+cat "$src" > "$tmp" || { rm -f "$tmp"; die "cannot write $tmp"; }
 chmod 0644 "$tmp" || { rm -f "$tmp"; die "cannot chmod $tmp"; }
-if [ -f "$dest/$file" ] && cmp -s "$tmp" "$dest/$file"; then
+if [ -f "$dest/$file" ] && [ ! -L "$dest/$file" ] && cmp -s "$tmp" "$dest/$file"; then
     rm -f "$tmp"
     log "$file unchanged"
     exit 0

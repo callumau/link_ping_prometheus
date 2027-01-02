@@ -133,7 +133,7 @@
     link_ping_owned_flags_pattern: >-
       {{ link_ping_owned_flags_regex
          | default('metrics|mode|allow|echo-secret|echo-secret-old'
-                   ~ '|metrics-user|metrics-pass|allow-from-targets') }}
+                   ~ '|metrics-user|metrics-pass|allow-from-targets|log-file') }}
     link_ping_owned_extra_args: >-
       {{ link_ping_extra_args.split()
          | select('match',
@@ -143,25 +143,32 @@
     that:
       - link_ping_allow is not search('\s')
       - link_ping_metrics_listen is not search('\s')
+      - (link_ping_listen | default('')) is not search('\s')
+      - link_ping_allow is not search('[`$;|&<>()\'"\\\\]')
+      - link_ping_metrics_listen is not search('[`$;|&<>()\'"\\\\]')
+      - (link_ping_listen | default('')) is not search('[`$;|&<>()\'"\\\\]')
+      - (link_ping_site_name | default('')) is not search('[`$;|&<>()\'"\\\\]')
+      - link_ping_extra_args is not search('[`$;|&<>()\'"]')
       - >-
         not (link_ping_check_site_name_whitespace | default(false) | bool)
         or ((link_ping_site_name | default('')) is not search('\s'))
       - link_ping_bad_extra_args | length == 0
       - link_ping_owned_extra_args | length == 0
     fail_msg: >-
-      Whitespace inside a flag value splits the rendered command line,
-      silently truncating the flag list, and a flag templated from a
-      variable that is repeated in link_ping_extra_args is applied twice
+      Whitespace or shell/PowerShell metacharacters inside a flag value
+      split or corrupt the rendered command line, and a flag templated from
+      a variable that is repeated in link_ping_extra_args is applied twice
       with the LAST value winning. Offending value(s):
       link_ping_allow='{{ link_ping_allow }}',
+      link_ping_listen='{{ link_ping_listen | default('') }}',
       link_ping_metrics_listen='{{ link_ping_metrics_listen }}',
-      {{ ("link_ping_site_name='" ~ (link_ping_site_name | default('')) ~ "', ")
-         if (link_ping_check_site_name_whitespace | default(false) | bool)
-         else '' }}link_ping_extra_args token(s) without a leading '-':
+      link_ping_site_name='{{ link_ping_site_name | default('') }}',
+      link_ping_extra_args token(s) without a leading '-':
       {{ link_ping_bad_extra_args }},
       link_ping_extra_args token(s) overriding a templated flag:
       {{ link_ping_owned_extra_args }}. Fix in group_vars:
       separate multiple allowlist entries with commas, never spaces,
+      keep flag values free of shell/PowerShell metacharacters and quotes,
       keep every -flag=value token in link_ping_extra_args free of
       spaces, and set owned flags with their own variables instead.
       See deploy/ansible/README.md.

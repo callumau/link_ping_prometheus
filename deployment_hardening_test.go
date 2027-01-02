@@ -410,3 +410,47 @@ func TestLongTermRunbookCoversBothPlatforms(t *testing.T) {
 	index := readDeploymentFile(t, "docs/README.md")
 	mustContain(t, "docs/README.md", index, "long-term-test.md", "the runbook must be in the docs index")
 }
+
+// TestPullScriptsIsolateHooksDirectory pins that both mesh config-pull scripts
+// pre-create an owner-only empty hooks directory (rather than pointing at a
+// non-existent shared temp path that another local user could race during fetch)
+// and avoid predictable PID staging filenames.
+func TestPullScriptsIsolateHooksDirectory(t *testing.T) {
+	sh := readDeploymentFile(t, "deploy/mesh/pull-config.sh")
+	mustContain(t, "deploy/mesh/pull-config.sh", sh, "mktemp -d", "hooksPath must be a pre-created 0700 empty dir")
+	mustNotContain(t, "deploy/mesh/pull-config.sh", sh, "mktemp -u", "mktemp -u leaves a raceable non-existent path")
+	mustNotContain(t, "deploy/mesh/pull-config.sh", sh, `tmp=$dest/.$file.tmp.$$`, "staging temp file must not use predictable PID")
+
+	ps := readDeploymentFile(t, "deploy/mesh/pull-config.ps1")
+	mustContain(t, "deploy/mesh/pull-config.ps1", ps, "$noHooks = $null", "hooksPath variable must be initialised before try under StrictMode")
+	mustContain(t, "deploy/mesh/pull-config.ps1", ps, "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)", "Windows hooksPath dir must be ACL-locked to SYSTEM+Admins")
+	mustContain(t, "deploy/mesh/pull-config.ps1", ps, "@(Get-ChildItem -LiteralPath $noHooks -Force).Count -ne 0", "Windows hooksPath dir must be verified empty after Set-Acl")
+	mustNotContain(t, "deploy/mesh/pull-config.ps1", ps, `'.tmp.' + $PID`, "Windows staging temp file must not use predictable $PID")
+}
+
+// TestReleaseMSIVerifiesCosignAndChecksum pins that the windows-msi release job
+// cryptographically verifies checksums.txt via Cosign and checks the zip's
+// SHA-256 before extracting or attesting the MSI, and that cosign-installer
+// pins an explicit version.
+func TestReleaseMSIVerifiesCosignAndChecksum(t *testing.T) {
+	wf := readDeploymentFile(t, ".github/workflows/release.yml")
+	mustContain(t, ".github/workflows/release.yml", wf, "cosign-release:", "cosign-installer must pin an explicit cosign version")
+	msi := wf[indexOf(t, ".github/workflows/release.yml", wf, "  windows-msi:"):]
+	verifyIdx := indexOf(t, ".github/workflows/release.yml", msi, "cosign verify-blob")
+	hashIdx := indexOf(t, ".github/workflows/release.yml", msi, "Get-FileHash")
+	extractIdx := indexOf(t, ".github/workflows/release.yml", msi, "Expand-Archive")
+	if verifyIdx > extractIdx || hashIdx > extractIdx {
+		t.Error(".github/workflows/release.yml: windows-msi must verify Cosign signature and SHA-256 BEFORE Expand-Archive")
+	}
+}
+
+// TestAnsibleGuardrailsRejectShellMetacharacters pins that guardrails.yml
+// rejects shell/PowerShell metacharacters in templated variables and includes
+// log-file in the default owned-flag pattern.
+func TestAnsibleGuardrailsRejectShellMetacharacters(t *testing.T) {
+	guard := readDeploymentFile(t, "deploy/ansible/tasks/guardrails.yml")
+	mustContain(t, "deploy/ansible/tasks/guardrails.yml", guard, "|log-file", "default owned flags must include log-file")
+	mustContain(t, "deploy/ansible/tasks/guardrails.yml", guard, "link_ping_listen", "guardrails must validate link_ping_listen")
+	mustContain(t, "deploy/ansible/tasks/guardrails.yml", guard, "link_ping_site_name", "guardrails must validate link_ping_site_name")
+	mustContain(t, "deploy/ansible/tasks/guardrails.yml", guard, `[`+"`"+`$;|&<>()\'"\\\\]`, "guardrails must reject shell/PowerShell metacharacters, quotes, and backslashes in address/name vars")
+}

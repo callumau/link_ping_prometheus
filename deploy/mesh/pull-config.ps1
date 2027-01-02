@@ -113,6 +113,7 @@ try {
     Fail "cannot acquire the pull mutex: $($_.Exception.Message)"
 }
 
+$noHooks = $null
 try {
     if (-not (Test-Path -LiteralPath $Key -PathType Leaf)) { Fail "deploy key not found: $Key" }
 
@@ -162,14 +163,77 @@ try {
     # OWNERSHIP enforced by the play is the primary control; these -c
     # overrides are defence in depth for checkouts that predate it.
     #
-    # The hooksPath must not be a predictable name in a shared directory: any
-    # local user who can create C:\Windows\Temp\link_ping_no_hooks (the old
-    # fixed name) could plant hook scripts there and have git execute them as
-    # SYSTEM. A random, deliberately NON-EXISTENT path is the control - git
-    # runs no hook when hooksPath does not exist, and the name cannot be
-    # pre-created.
-    $noHooks = Join-Path ([System.IO.Path]::GetTempPath()) `
-        ('link_ping_no_hooks_' + [guid]::NewGuid().ToString('N'))
+    # Pre-create an empty directory with an unpredictable GUID name and lock its
+    # DACL to SYSTEM + Administrators BEFORE invoking git, then remove it in the
+    # finally block. Prefer the parent of $Work when it is already hardened to
+    # SYSTEM/Administrators (zero race window in shared temp); otherwise fall
+    # back to GetTempPath(), apply the SYSTEM+Administrators DACL, and verify
+    # AFTER Set-Acl that the directory is not a reparse point, is owned by
+    # SYSTEM/Administrators, and is strictly empty so no file planted during a
+    # pre-ACL race can ever execute as a git hook.
+    $allowedOwners = @('S-1-5-18', 'S-1-5-32-544') # SYSTEM, Administrators
+    $hooksParent = [System.IO.Path]::GetTempPath()
+    $workParent = Split-Path -Parent $Work
+    if ($workParent -and (Test-Path -LiteralPath $workParent -PathType Container)) {
+        $wpItem = Get-Item -LiteralPath $workParent -Force
+        if (-not ($wpItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+            try {
+                $wpAcl = Get-PathAcl -LiteralPath $workParent
+                $wpOwner = (New-Object System.Security.Principal.NTAccount($wpAcl.Owner)).Translate(
+                    [System.Security.Principal.SecurityIdentifier]).Value
+                $wpWide = @($wpAcl.Access | Where-Object {
+                        if ($_.AccessControlType -ne 'Allow') { return $false }
+                        try {
+                            $sid = $_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value
+                        } catch {
+                            return $false
+                        }
+                        return $broadSids -contains $sid
+                    })
+                if (($allowedOwners -contains $wpOwner) -and ($wpWide.Count -eq 0)) {
+                    $hooksParent = $workParent
+                }
+            } catch {
+                # Fall back to temp with strict post-ACL checks below.
+            }
+        }
+    }
+    $noHooks = Join-Path $hooksParent ('link_ping_no_hooks_' + [guid]::NewGuid().ToString('N'))
+    $nhSec = New-Object System.Security.AccessControl.DirectorySecurity
+    $nhSec.SetSecurityDescriptorSddlForm('D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)')
+    if ([System.IO.Directory].GetMethod('CreateDirectory', [type[]]@([string], [System.Security.AccessControl.DirectorySecurity]))) {
+        [void][System.IO.Directory]::CreateDirectory($noHooks, $nhSec)
+    } else {
+        New-Item -ItemType Directory -Path $noHooks -Force | Out-Null
+    }
+    $nhItem = Get-Item -LiteralPath $noHooks -Force
+    if ($nhItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+        Fail "$noHooks is a reparse point; refusing to use as hooksPath"
+    }
+    $nhAcl = Get-PathAcl -LiteralPath $noHooks
+    $nhAcl.SetSecurityDescriptorSddlForm('D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)')
+    Set-Acl -LiteralPath $noHooks -AclObject $nhAcl
+    # Post-ACL checks: once Set-Acl completes, non-admins can no longer create
+    # or modify entries in $noHooks, so verifying non-reparse + owner + empty
+    # closes any window between creation and Set-Acl.
+    $nhItemAfter = Get-Item -LiteralPath $noHooks -Force
+    if ($nhItemAfter.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+        Fail "$noHooks became a reparse point; refusing to use as hooksPath"
+    }
+    $nhOwner = $null
+    try {
+        $nhOwner = (New-Object System.Security.Principal.NTAccount(
+                (Get-PathAcl -LiteralPath $noHooks).Owner)).Translate(
+            [System.Security.Principal.SecurityIdentifier]).Value
+    } catch {
+        Fail "cannot resolve the owner of $noHooks; refusing to use as hooksPath"
+    }
+    if ($allowedOwners -notcontains $nhOwner) {
+        Fail "$noHooks is owned by $nhOwner, not SYSTEM or Administrators; refusing to use as hooksPath"
+    }
+    if (@(Get-ChildItem -LiteralPath $noHooks -Force).Count -ne 0) {
+        Fail "$noHooks is not empty after locking ACL; refusing to use as hooksPath"
+    }
     $gitHardening = @('-c', 'core.fsmonitor=false', '-c', "core.hooksPath=$noHooks")
 
     if (Test-Path -LiteralPath (Join-Path $Work '.git')) {
@@ -177,7 +241,6 @@ try {
         # whole .git (config, hooks) is writable by that account. Git's
         # safe.directory refusal would also abort the fetch, but failing here
         # says why instead of surfacing "dubious ownership".
-        $allowedOwners = @('S-1-5-18', 'S-1-5-32-544') # SYSTEM, Administrators
         foreach ($p in @($Work, (Join-Path $Work '.git'))) {
             $ownerSid = $null
             try {
@@ -252,12 +315,21 @@ try {
     if (-not (Test-Path -LiteralPath $Dest)) {
         New-Item -ItemType Directory -Path $Dest -Force | Out-Null
     }
+    $destItem = Get-Item -LiteralPath $Dest -Force
+    if ($destItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+        Fail "$Dest is a reparse point; refusing to install into it"
+    }
 
-    # Install atomically: same directory, then Move-Item -Force, which is a
-    # rename on one volume. The agent (and the reload reader) sees either
-    # the old file or the new one, never a partial write.
-    $tmp = Join-Path $Dest ('.' + $File + '.tmp.' + $PID)
+    # Install atomically: same directory, unpredictable GUID temp name, then
+    # Move-Item -Force (rename on one volume).
+    $tmp = Join-Path $Dest ('.' + $File + '.tmp.' + [guid]::NewGuid().ToString('N'))
     $live = Join-Path $Dest $File
+    if (Test-Path -LiteralPath $live) {
+        $liveItem = Get-Item -LiteralPath $live -Force
+        if ($liveItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+            Fail "$live is a reparse point; refusing to overwrite it"
+        }
+    }
     Copy-Item -LiteralPath $src -Destination $tmp -Force
     if (Test-Path -LiteralPath $live) {
         $liveRaw = Get-Content -LiteralPath $live -Raw
@@ -276,6 +348,9 @@ try {
     # the agent keeps the previous set running.
     exit 0
 } finally {
+    if ($noHooks -and (Test-Path -LiteralPath $noHooks)) {
+        try { Remove-Item -LiteralPath $noHooks -Recurse -Force -ErrorAction SilentlyContinue } catch { }
+    }
     if ($mutex) {
         try { $mutex.ReleaseMutex() } catch { }
         $mutex.Dispose()
