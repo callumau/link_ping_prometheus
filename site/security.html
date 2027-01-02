@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Security &amp; Hardening — Link Monitor Docs</title>
+  <meta name="description" content="Security architecture, trust boundaries, fail-closed controls, /probe SSRF protection, file provenance checks, and practical hardening checklist for link_ping_prometheus.">
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div style="display:flex;align-items:center;gap:10px;">
+      <button id="menu-toggle" class="btn-ghost menu-toggle" type="button" aria-label="Toggle navigation">Menu</button>
+      <a class="brand" href="index.html">
+        <span class="brand-mark">LP</span>
+        <span>Link Monitor Docs</span>
+      </a>
+      <span class="version-pill">v0.10.x</span>
+    </div>
+    <div class="topbar-actions">
+      <button id="search-trigger" class="btn-ghost" type="button">Search <span class="kbd">Ctrl K</span></button>
+      <button id="theme-toggle" class="btn-ghost" type="button">Light</button>
+      <a class="btn-ghost" href="https://github.com/callumau/link_ping_prometheus" target="_blank" rel="noopener">GitHub</a>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside id="sidebar" class="sidebar" aria-label="Documentation navigation">
+      <div class="nav-group">
+        <div class="nav-group-title">Start Here</div>
+        <a class="nav-link" href="index.html">Overview</a>
+        <a class="nav-link" href="getting-started.html">Setup Guide (Win / Linux / Mac)</a>
+        <a class="nav-link" href="alloy-and-grafana.html">Grafana Alloy &amp; Dashboards</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">Operate &amp; Harden</div>
+        <a class="nav-link" href="operations.html">Updating &amp; Operations</a>
+        <a class="nav-link active" href="security.html">Security &amp; Hardening</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">Deep Dive</div>
+        <a class="nav-link" href="architecture.html">Architecture, Wire &amp; PromQL</a>
+        <a class="nav-link" href="reference.html">CLI Flags &amp; Metrics Reference</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">Project</div>
+        <a class="nav-link" href="https://github.com/callumau/link_ping_prometheus/blob/main/THREAT-MODEL.md" target="_blank" rel="noopener">Threat Model ↗</a>
+        <a class="nav-link" href="https://github.com/callumau/link_ping_prometheus/blob/main/SECURITY.md" target="_blank" rel="noopener">Security Policy ↗</a>
+        <a class="nav-link" href="https://github.com/callumau/link_ping_prometheus/releases" target="_blank" rel="noopener">Releases ↗</a>
+      </div>
+    </aside>
+
+    <main class="content">
+      <p class="eyebrow">Defence in Depth</p>
+      <h1>Security &amp; Hardening</h1>
+      <p class="lead">
+        Link monitors sit on core network hosts and listen on UDP and HTTP ports. <code>link_ping_prometheus</code> is
+        engineered fail-closed across every trust boundary — wire protocol, HTTP management plane, local filesystem,
+        service managers, and release supply chain.
+      </p>
+
+      <h2 id="wire-security">1. UDP Echo Server &amp; Anti-Abuse Pipeline</h2>
+      <p>
+        Every inbound UDP datagram passes through a strict, ordered defence pipeline before a single byte is echoed or
+        a Prometheus series is allocated:
+      </p>
+      <ol class="steps">
+        <li><strong>Fail-closed IP/CIDR allowlist:</strong> Server mode refuses to start without <code>-allow</code> (or <code>-allow-from-targets</code> in mesh mode). Non-allowlisted datagrams are dropped immediately before any cryptography runs.</li>
+        <li><strong>Global rate budget (10,000 pkt/s):</strong> Charged before HMAC verification to cap CPU work under a spoofed flood.</li>
+        <li><strong>Bounded frame &amp; magic check:</strong> Drops anything outside <code>header ≤ size ≤ header + 1400</code> or missing <code>LNKPING\x00</code>. Reflection is strictly 1:1 — zero amplification factor.</li>
+        <li><strong>Full-frame HMAC-SHA256 (<code>-echo-secret</code>):</strong> Authenticates header + payload (default <code>full-frame</code>). Constant-time verification with zero-length old-secret guard.</li>
+        <li><strong>±30 s Replay Window + Duplicate-Bounce Guard:</strong> Drops stale/replayed timestamps and recently echoed <code>(source_ip, seq, ts)</code> tuples (excluding source port so rotating-port replays cannot drain a legitimate client's budget).</li>
+        <li><strong>Post-auth Per-IP Rate Limit (2,000 pkt/s) &amp; Bounded Series Cache:</strong> Charged <em>only</em> after authentication, so spoofed junk can never spend a real client's budget or consume one of the 1,024 CIDR client series slots.</li>
+      </ol>
+
+      <div class="callout warn">
+        <div class="callout-title">Set <code>LINK_PING_ECHO_SECRET</code> on Both Ends</div>
+        <p>
+          Without <code>LINK_PING_ECHO_SECRET</code>, the IP/CIDR allowlist is your only reflector control. Always
+          configure a 32-byte shared secret on both server and client, especially across WAN or wide-CIDR allowlists,
+          and monitor <code>LinkMonitorReflectorUnauthenticated</code> in <code>rules/link-monitor.yml</code>.
+        </p>
+      </div>
+
+      <h2 id="probe-security">2. On-Demand <code>/probe</code> SSRF &amp; Abuse Controls</h2>
+      <ul>
+        <li><strong>Loopback-only by default:</strong> <code>/probe</code> refuses to start if <code>-metrics</code> binds a non-loopback address unless you explicitly opt in with <code>-probe-allow-remote</code>.</li>
+        <li><strong>Mandatory triple gate for remote <code>/probe</code>:</strong> Enabling <code>-probe-allow-remote</code> requires <strong>HTTP Basic Auth</strong> + <strong>TLS</strong> + a destination IP/CIDR <strong><code>-probe-allow</code></strong> allowlist.</li>
+        <li><strong>DNS-rebinding protection:</strong> When <code>-probe-allow</code> is configured, hostnames are resolved once on entry creation, <em>every</em> returned IP must match the allowlist, and the verified IP literal is pinned for all future dials and reconnects.</li>
+        <li><strong>Bounded resources:</strong> Concurrent HTTP scrapes are capped (32 on <code>/probe</code>, 2 on <code>/metrics</code> and <code>/status</code>), active targets are capped (default 256), per-address <code>name</code> aliases are capped (4), and idle targets self-evict using monotonic elapsed time.</li>
+      </ul>
+
+      <h2 id="http-tls">3. HTTP Metrics Plane, Auth &amp; TLS</h2>
+      <ul>
+        <li><strong>Localhost default:</strong> <code>-metrics</code> defaults to <code>127.0.0.1:2112</code>. Binding off-loopback without auth logs an explicit startup warning because <code>/metrics</code> and <code>/status</code> expose your probe topology.</li>
+        <li><strong>Constant-time Basic Auth + brute-force throttling:</strong> Username and password are SHA-256 hashed and compared in constant time without short-circuiting. Repeated failures from an IP receive HTTP <code>429 Too Many Requests</code> while valid credentials continue to succeed.</li>
+        <li><strong>TLS 1.2+ with zero-downtime certificate hot-reload:</strong> Renewed certs are picked up per handshake via <code>GetCertificate</code> without restarting the agent; broken/partial renewals keep serving the previous valid certificate.</li>
+        <li><strong>Pre-auth connection bounds:</strong> Accepted connections capped at 256, headers capped at 16 KiB with 10 s <code>ReadHeaderTimeout</code>, <code>WriteTimeout</code> 30 s, and <code>X-Content-Type-Options: nosniff</code> on every endpoint.</li>
+      </ul>
+
+      <h2 id="file-service">4. File Provenance &amp; OS Service Hardening</h2>
+      <ul>
+        <li><strong>Anti-symlink &amp; DACL enforcement (<code>internal/filetrust</code>):</strong> Config files (<code>-targets</code>), TLS cert/key pairs, and rotating log files refuse symlinks, FIFOs, foreign owners, group/world write bits (and foreign read bits on TLS keys) on Unix, and verify Windows DACLs on the open file handle (failing closed on NULL or foreign-granting DACLs).</li>
+        <li><strong>Zero credential CLI persistence:</strong> <code>-svc=install</code> strips all credential flags from the SCM command line. Windows secrets live exclusively in the ACL-protected SCM <code>Environment</code> <code>REG_MULTI_SZ</code> value; Linux secrets live in <code>0600</code> <code>/etc/link_ping_prometheus.env</code>.</li>
+        <li><strong>Systemd &amp; container least privilege:</strong> Linux systemd unit runs as <code>nobody</code> with <code>CapabilityBoundingSet=</code>, <code>NoNewPrivileges=true</code>, <code>ProtectSystem=strict</code>, and <code>MemoryDenyWriteExecute=true</code>. The container image runs <code>FROM scratch</code> as UID <code>65532:65532</code>.</li>
+      </ul>
+
+      <h2 id="checklist">5. Operator Security Checklist</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Control</th>
+              <th>Recommended Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Verify downloads</td>
+              <td>Always verify <code>checksums.txt</code> with <code>cosign verify-blob</code> or <code>gh attestation verify</code> before deploying.</td>
+            </tr>
+            <tr>
+              <td>Keep metrics local</td>
+              <td>Leave <code>-metrics=127.0.0.1:2112</code> and scrape via a local Grafana Alloy agent. If exposing remotely, enable Basic Auth + TLS.</td>
+            </tr>
+            <tr>
+              <td>Authenticate UDP links</td>
+              <td>Set a 32-byte random <code>LINK_PING_ECHO_SECRET</code> on both ends via env vars, never CLI flags, and keep NTP synced.</td>
+            </tr>
+            <tr>
+              <td>Tighten allowlists</td>
+              <td>Use exact client IPs in <code>-allow</code> (or <code>-allow-from-targets</code> in meshes) and mirror them in your host firewall.</td>
+            </tr>
+            <tr>
+              <td>Lock down <code>/probe</code> on shared boxes</td>
+              <td>Pass <code>-probe-allow</code> restricting destinations to your intended subnets/DNS resolvers on multi-user hosts.</td>
+            </tr>
+            <tr>
+              <td>Keep OS &amp; agent patched</td>
+              <td>Keep host kernels patched and upgrade to the latest release when security advisories ship.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <nav class="page-nav" aria-label="Page navigation">
+        <a href="operations.html">
+          <span class="dir">← Previous</span>
+          <span class="title">Updating &amp; Operations</span>
+        </a>
+        <a class="next" href="architecture.html">
+          <span class="dir">Next →</span>
+          <span class="title">Architecture, Wire &amp; PromQL</span>
+        </a>
+      </nav>
+    </main>
+
+    <aside class="toc" aria-label="On this page">
+      <div class="toc-title">On this page</div>
+      <a href="#wire-security">1. UDP Echo Pipeline</a>
+      <a href="#probe-security">2. /probe SSRF Controls</a>
+      <a href="#http-tls">3. HTTP, Auth &amp; TLS</a>
+      <a href="#file-service">4. File &amp; Service Hardening</a>
+      <a href="#checklist">5. Operator Checklist</a>
+    </aside>
+  </div>
+  <script src="assets/docs.js"></script>
+</body>
+</html>

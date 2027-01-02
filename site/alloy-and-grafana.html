@@ -1,0 +1,372 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Grafana Alloy &amp; Dashboards — Link Monitor Docs</title>
+  <meta name="description" content="Copy-paste Grafana Alloy configuration for Windows, Linux, and macOS to scrape link_ping_prometheus, run continuous ICMP probing, import Grafana dashboards, and enable alerts.">
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div style="display:flex;align-items:center;gap:10px;">
+      <button id="menu-toggle" class="btn-ghost menu-toggle" type="button" aria-label="Toggle navigation">Menu</button>
+      <a class="brand" href="index.html">
+        <span class="brand-mark">LP</span>
+        <span>Link Monitor Docs</span>
+      </a>
+      <span class="version-pill">v0.10.x</span>
+    </div>
+    <div class="topbar-actions">
+      <button id="search-trigger" class="btn-ghost" type="button">Search <span class="kbd">Ctrl K</span></button>
+      <button id="theme-toggle" class="btn-ghost" type="button">Light</button>
+      <a class="btn-ghost" href="https://github.com/callumau/link_ping_prometheus" target="_blank" rel="noopener">GitHub</a>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside id="sidebar" class="sidebar" aria-label="Documentation navigation">
+      <div class="nav-group">
+        <div class="nav-group-title">Start Here</div>
+        <a class="nav-link" href="index.html">Overview</a>
+        <a class="nav-link" href="getting-started.html">Setup Guide (Win / Linux / Mac)</a>
+        <a class="nav-link active" href="alloy-and-grafana.html">Grafana Alloy &amp; Dashboards</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">Operate &amp; Harden</div>
+        <a class="nav-link" href="operations.html">Updating &amp; Operations</a>
+        <a class="nav-link" href="security.html">Security &amp; Hardening</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">Deep Dive</div>
+        <a class="nav-link" href="architecture.html">Architecture, Wire &amp; PromQL</a>
+        <a class="nav-link" href="reference.html">CLI Flags &amp; Metrics Reference</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">Project</div>
+        <a class="nav-link" href="https://github.com/callumau/link_ping_prometheus/blob/main/THREAT-MODEL.md" target="_blank" rel="noopener">Threat Model ↗</a>
+        <a class="nav-link" href="https://github.com/callumau/link_ping_prometheus/blob/main/SECURITY.md" target="_blank" rel="noopener">Security Policy ↗</a>
+        <a class="nav-link" href="https://github.com/callumau/link_ping_prometheus/releases" target="_blank" rel="noopener">Releases ↗</a>
+      </div>
+    </aside>
+
+    <main class="content">
+      <p class="eyebrow">Telemetry &amp; Visualisation</p>
+      <h1>Grafana Alloy &amp; Dashboards</h1>
+      <p class="lead">
+        <strong>Grafana Alloy</strong> runs alongside <code>link_ping_prometheus</code> on localhost, scrapes both your
+        Point-to-Point UDP metrics (<code>/metrics</code>) and your continuous ICMP targets (<code>/probe</code>), strips
+        noisy Go runtime series, and pushes clean <code>link_*</code> metrics to Prometheus, Mimir, VictoriaMetrics, or
+        Grafana Cloud.
+      </p>
+
+      <h2 id="install-alloy">1. Install Grafana Alloy</h2>
+      <div class="tabs" data-sync="os">
+        <div class="tab-bar" role="tablist">
+          <button class="tab-btn" type="button" role="tab" data-tab="windows">Windows</button>
+          <button class="tab-btn" type="button" role="tab" data-tab="linux">Linux</button>
+          <button class="tab-btn" type="button" role="tab" data-tab="macos">macOS</button>
+        </div>
+        <div class="tab-panel" data-tab="windows">
+          <pre><code># Install Grafana Alloy using winget
+# (or download the MSI from github.com/grafana/alloy/releases)
+winget install --id GrafanaLabs.Alloy -e
+
+# Default config file path:
+# C:\Program Files\GrafanaLabs\Alloy\config.alloy
+Get-Service Alloy</code></pre>
+          <div class="why-box">
+            <strong>What this runs &amp; why:</strong> Installs the official Grafana Alloy Windows service. Alloy scrapes <code>127.0.0.1:2112</code> locally so you never need to expose your link monitor's metrics port to the LAN or internet.
+          </div>
+        </div>
+        <div class="tab-panel" data-tab="linux">
+          <pre><code># Debian / Ubuntu official Grafana APT repository
+sudo mkdir -p /etc/apt/keyrings/
+wget -q -O - https://apt.grafana.com/gpg.key | gpg --dearmor | sudo tee /etc/apt/keyrings/grafana.gpg &gt;/dev/null
+echo "deb [signed-by=/etc/apt/keyrings/grafana.gpg] https://apt.grafana.com stable main" \
+  | sudo tee /etc/apt/sources.list.d/grafana.list
+sudo apt-get update &amp;&amp; sudo apt-get install -y alloy
+
+# Config file path: /etc/alloy/config.alloy
+sudo systemctl enable --now alloy</code></pre>
+          <div class="why-box">
+            <strong>What this runs &amp; why:</strong> Adds Grafana's signed APT repository and installs Alloy as a managed systemd service. On RHEL/Rocky/Fedora, install via Grafana's RPM repo with <code>sudo dnf install alloy</code>.
+          </div>
+        </div>
+        <div class="tab-panel" data-tab="macos">
+          <pre><code># Install via Homebrew
+brew install grafana/grafana/alloy
+
+# Config file path (Apple Silicon): /opt/homebrew/etc/alloy/config.alloy
+# Config file path (Intel):         /usr/local/etc/alloy/config.alloy
+brew services start grafana/grafana/alloy</code></pre>
+          <div class="why-box">
+            <strong>What this runs &amp; why:</strong> Installs Grafana Alloy via Homebrew and registers it as a background macOS service so it continuously scrapes your local link monitor.
+          </div>
+        </div>
+      </div>
+
+      <h2 id="alloy-config">2. Configure Alloy to Scrape &amp; Drive Continuous ICMP</h2>
+      <p>
+        Paste the configuration below into your <code>config.alloy</code> file (also shipped at
+        <code>deploy/alloy/config.alloy.example</code>). Replace the <code>remote_write</code> URL and provide
+        credentials via environment variables — never hardcode API keys inside <code>config.alloy</code>.
+      </p>
+
+      <pre><code>// 1. Scrape static UDP Echo (and any static targets.json) metrics from localhost
+prometheus.scrape "link_ping" {
+  targets = [{
+    "__address__" = "127.0.0.1:2112",
+  }]
+  metrics_path    = "/metrics"
+  scrape_interval = "30s"
+  scrape_timeout  = "10s"
+  forward_to      = [prometheus.relabel.link_ping_keep.receiver]
+}
+
+// 2. Drive continuous ICMP probing via link_ping_prometheus /probe
+//    Each target runs a continuous 500ms probe loop in the background and
+//    stops automatically after 5 minutes if removed from this list.
+discovery.relabel "link_ping_icmp_targets" {
+  targets = [
+    { "__address__" = "1.1.1.1",       "name" = "cloudflare-dns" },
+    { "__address__" = "8.8.8.8",       "name" = "google-dns" },
+    { "__address__" = "9.9.9.9",       "name" = "quad9-dns" },
+    { "__address__" = "192.0.2.1",     "name" = "isp-gateway" },
+  ]
+
+  rule {
+    source_labels = ["__address__"]
+    target_label  = "__param_target"
+  }
+  rule {
+    source_labels = ["name"]
+    target_label  = "__param_name"
+  }
+  rule {
+    target_label = "__param_protocol"
+    replacement  = "icmp"
+  }
+  rule {
+    target_label = "__address__"
+    replacement  = "127.0.0.1:2112"
+  }
+}
+
+prometheus.scrape "link_ping_icmp" {
+  targets         = discovery.relabel.link_ping_icmp_targets.output
+  metrics_path    = "/probe"
+  scrape_interval = "30s"
+  scrape_timeout  = "10s"
+  forward_to      = [prometheus.relabel.link_ping_keep.receiver]
+}
+
+// 3. Keep only link_* series (drops go_* / process_* noise) and tag instance
+prometheus.relabel "link_ping_keep" {
+  rule {
+    source_labels = ["__name__"]
+    regex         = "link_.*"
+    action        = "keep"
+  }
+  rule {
+    target_label = "instance"
+    replacement  = constants.hostname
+  }
+  forward_to = [prometheus.remote_write.default.receiver]
+}
+
+// 4. Push to Prometheus, Mimir, VictoriaMetrics, or Grafana Cloud
+prometheus.remote_write "default" {
+  endpoint {
+    url = sys.env("PROM_REMOTE_WRITE_URL")
+    basic_auth {
+      username = sys.env("PROM_REMOTE_WRITE_USER")
+      password = sys.env("PROM_REMOTE_WRITE_TOKEN")
+    }
+  }
+}</code></pre>
+
+      <div class="why-box">
+        <strong>What each block does &amp; why:</strong>
+        <ul>
+          <li><code>prometheus.scrape "link_ping"</code> collects all P2P UDP links, Path MTU gauges, server counters, and <code>link_ping_build_info</code> from <code>/metrics</code>.</li>
+          <li><code>discovery.relabel "link_ping_icmp_targets"</code> + <code>prometheus.scrape "link_ping_icmp"</code> turns Alloy into your central target list for agentless ICMP probing — adding or removing a router in Alloy automatically starts or evicts its continuous probe loop in <code>link_ping_prometheus</code>!</li>
+          <li><code>prometheus.relabel "link_ping_keep"</code> drops Go runtime / process series so you do not pay for unused active series in Grafana Cloud or Prometheus.</li>
+          <li><code>sys.env(...)</code> keeps your remote-write API token out of the configuration file (store it in <code>/etc/default/alloy</code> on Linux or the Alloy service environment on Windows).</li>
+        </ul>
+      </div>
+
+      <h3>Validate &amp; Reload Alloy</h3>
+      <div class="tabs" data-sync="os">
+        <div class="tab-bar" role="tablist">
+          <button class="tab-btn" type="button" role="tab" data-tab="windows">Windows</button>
+          <button class="tab-btn" type="button" role="tab" data-tab="linux">Linux</button>
+          <button class="tab-btn" type="button" role="tab" data-tab="macos">macOS</button>
+        </div>
+        <div class="tab-panel" data-tab="windows">
+          <pre><code>&amp; "C:\Program Files\GrafanaLabs\Alloy\alloy-windows-amd64.exe" validate "C:\Program Files\GrafanaLabs\Alloy\config.alloy"
+Restart-Service Alloy</code></pre>
+        </div>
+        <div class="tab-panel" data-tab="linux">
+          <pre><code>alloy validate /etc/alloy/config.alloy
+sudo systemctl reload-or-restart alloy
+sudo journalctl -u alloy -n 20 --no-pager</code></pre>
+        </div>
+        <div class="tab-panel" data-tab="macos">
+          <pre><code>alloy validate /opt/homebrew/etc/alloy/config.alloy
+brew services restart grafana/grafana/alloy</code></pre>
+        </div>
+      </div>
+
+      <h3 id="alloy-blackbox-comparison">Why Use <code>link_ping_prometheus /probe</code> Instead of Alloy's Built-In Blackbox ICMP?</h3>
+      <p>
+        Grafana Alloy ships an embedded <code>prometheus.exporter.blackbox</code> component. While convenient for quick
+        TCP/HTTP port checks, <strong>its ICMP module only sends one echo per scrape</strong> (for example, once every
+        30–60 seconds). That misses short WAN brownouts, cannot compute true packet-loss percentages, and reports no
+        jitter or RTT histogram. Driving <code>link_ping_prometheus /probe</code> from Alloy gives you the exact same
+        centralised Alloy config workflow while upgrading every ICMP target to a continuous 500 ms probe loop.
+      </p>
+      <p>
+        If you ever want Alloy's embedded ICMP pinger alongside <code>link_ping_prometheus</code> (for example, to
+        cross-check or run a lightweight single-shot check without an extra binary), you can add this optional block to
+        <code>config.alloy</code>:
+      </p>
+      <pre><code>// Optional: Alloy's built-in single-shot ICMP blackbox exporter
+// (Single ping per scrape — prefer link_ping_prometheus /probe for true loss &amp; jitter)
+prometheus.exporter.blackbox "icmp_fallback" {
+  config = "{ modules: { icmp: { prober: icmp, timeout: 5s } } }"
+  target {
+    name    = "cloudflare-dns"
+    address = "1.1.1.1"
+    module  = "icmp"
+  }
+}
+
+prometheus.scrape "alloy_blackbox_icmp" {
+  targets         = prometheus.exporter.blackbox.icmp_fallback.targets
+  scrape_interval = "30s"
+  forward_to      = [prometheus.remote_write.default.receiver]
+}</code></pre>
+
+      <h2 id="dashboards">3. Grafana Dashboards Tour</h2>
+      <p>
+        Two Grafana dashboards ship in the repository root and work out of the box with your default Prometheus
+        datasource (no datasource UID edits required):
+      </p>
+      <ol class="steps">
+        <li>Download <a href="https://raw.githubusercontent.com/callumau/link_ping_prometheus/main/grafana-dashboard.json" target="_blank" rel="noopener"><code>grafana-dashboard.json</code></a> (<strong>Fleet Overview</strong>) and <a href="https://raw.githubusercontent.com/callumau/link_ping_prometheus/main/grafana-dashboard-detail.json" target="_blank" rel="noopener"><code>grafana-dashboard-detail.json</code></a> (<strong>Link Detail</strong>).</li>
+        <li>In Grafana, go to <strong>Dashboards → New → Import</strong>, upload both JSON files, and select your Prometheus / Mimir datasource.</li>
+        <li>Click any <strong>Inspect →</strong> link in the Fleet Overview tables to jump straight to that link's Detail drilldown preserving the active time range.</li>
+      </ol>
+
+      <h3>Fleet Overview Dashboard (<code>grafana-dashboard.json</code>)</h3>
+      <figure class="figure">
+        <img src="assets/screenshots/fleet-overview.png" alt="Grafana Fleet Overview dashboard showing summary stat tiles, Fleet Instances and Agent Versions table, Point-to-Point UDP Links table with Path MTU, and ICMP Ping Targets table">
+        <figcaption class="figure-caption">
+          <span><strong>Fleet Overview:</strong> Top stat tiles summarise Active Instances, P2P UDP Up, ICMP Targets Up, Links Down, and Degraded links (≥5% loss). Separated UDP and ICMP tables keep controlled links and agentless fallback targets crystal clear.</span>
+          <span>Click image to zoom</span>
+        </figcaption>
+      </figure>
+
+      <h3>Link Detail Drilldown — Point-to-Point UDP (<code>grafana-dashboard-detail.json</code>)</h3>
+      <figure class="figure">
+        <img src="assets/screenshots/link-detail-udp.png" alt="Grafana Link Detail dashboard for a Point-to-Point UDP link showing a 20-minute congestion spike with elevated p50/p90/p99 RTT, packet loss percentage, adaptive RFC 6298 RTO tracking, and Path MTU 1432 bytes">
+        <figcaption class="figure-caption">
+          <span><strong>Link Detail (UDP):</strong> Tracks <code>syd-dc-01 → sin-pop-01</code> through a congestion event: 3-state status timeline (UP / DEGRADED / DOWN), p50/p90/p99/SRTT latency, true packet loss %, adaptive RTO climbing with RTT, and verified Path MTU (<code>1432 B</code>).</span>
+          <span>Click image to zoom</span>
+        </figcaption>
+      </figure>
+
+      <h3>Link Detail Drilldown — Agentless ICMP Fallback</h3>
+      <figure class="figure">
+        <img src="assets/screenshots/link-detail-icmp.png" alt="Grafana Link Detail dashboard for an ICMP target showing a short ISP outage/degraded blip and clean recovery">
+        <figcaption class="figure-caption">
+          <span><strong>Link Detail (ICMP):</strong> Continuous 500 ms ICMP probing of an upstream gateway catches a brief brownout and immediate recovery — something a 60 s single-shot ping would completely miss or misclassify.</span>
+          <span>Click image to zoom</span>
+        </figcaption>
+      </figure>
+
+      <h2 id="alerts">4. Enable Prometheus Alert Rules</h2>
+      <p>
+        Load <a href="https://raw.githubusercontent.com/callumau/link_ping_prometheus/main/rules/link-monitor.yml" target="_blank" rel="noopener"><code>rules/link-monitor.yml</code></a>
+        into Prometheus, Mimir, or Grafana Alerting. It ships pre-computed recording rules (with matched <code>[5m]</code>
+        rate windows) and high-signal operational alerts:
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Alert</th>
+              <th>Severity</th>
+              <th>What It Catches</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>LinkDown</code></td>
+              <td><span class="badge red">critical</span></td>
+              <td>True outage: <code>link_up == 0</code> AND <code>≥95%</code> 5 m loss for 5+ minutes (avoids false paging on moderate-loss flaps)</td>
+            </tr>
+            <tr>
+              <td><code>HighPacketLoss</code> / <code>SeverePacketLoss</code></td>
+              <td><span class="badge amber">warn</span> / <span class="badge red">crit</span></td>
+              <td>Sustained true packet loss above 5% (10 m) or 20% (5 m)</td>
+            </tr>
+            <tr>
+              <td><code>LinkLatencyDegraded</code></td>
+              <td><span class="badge amber">warning</span></td>
+              <td>Median RTT drifted more than 1.5× above its own 24 h baseline — spots routing shifts before loss begins</td>
+            </tr>
+            <tr>
+              <td><code>PathMtuDropped</code> / <code>MtuProbeLossHigh</code></td>
+              <td><span class="badge amber">warning</span></td>
+              <td>VPN/GRE/PPPoE MTU shrink or PMTUD blackhole ("small pings pass, big packets die")</td>
+            </tr>
+            <tr>
+              <td><code>ProbeCorruption</code></td>
+              <td><span class="badge amber">warning</span></td>
+              <td>Echoed <code>-payload</code> bytes were altered in flight — points to bad optics, NICs, or middleboxes</td>
+            </tr>
+            <tr>
+              <td><code>LinkClockSkewHigh</code> / <code>Critical</code></td>
+              <td><span class="badge amber">warn</span> / <span class="badge red">crit</span></td>
+              <td>Client/server clock drift approaching the ±30 s HMAC replay guard (fix NTP before probes drop)</td>
+            </tr>
+            <tr>
+              <td><code>LinkMonitorReflectorUnauthenticated</code></td>
+              <td><span class="badge amber">warning</span></td>
+              <td>Clients send 32-byte HMAC probes to a server running without <code>-echo-secret</code></td>
+            </tr>
+            <tr>
+              <td><code>LinkScrapeTargetDown</code> / <code>LinkMonitorSourceAbsent</code></td>
+              <td><span class="badge red">critical</span></td>
+              <td>Dead monitor / broken scrape path (prevents silent alert resolution when an agent dies)</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <nav class="page-nav" aria-label="Page navigation">
+        <a href="getting-started.html">
+          <span class="dir">← Previous</span>
+          <span class="title">Setup Guide (Windows, Linux &amp; macOS)</span>
+        </a>
+        <a class="next" href="operations.html">
+          <span class="dir">Next →</span>
+          <span class="title">Updating &amp; Operations</span>
+        </a>
+      </nav>
+    </main>
+
+    <aside class="toc" aria-label="On this page">
+      <div class="toc-title">On this page</div>
+      <a href="#install-alloy">1. Install Grafana Alloy</a>
+      <a href="#alloy-config">2. Alloy Scrape &amp; ICMP Config</a>
+      <a href="#alloy-blackbox-comparison">Alloy Blackbox vs /probe</a>
+      <a href="#dashboards">3. Dashboards Tour</a>
+      <a href="#alerts">4. Alert Rules</a>
+    </aside>
+  </div>
+  <script src="assets/docs.js"></script>
+</body>
+</html>

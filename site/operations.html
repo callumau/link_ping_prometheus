@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Updating &amp; Operations — Link Monitor Docs</title>
+  <meta name="description" content="How to safely update link_ping_prometheus on Windows, Linux, macOS, Docker, and Ansible, rotate HMAC secrets with zero downtime, hot-reload targets, and troubleshoot common issues.">
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div style="display:flex;align-items:center;gap:10px;">
+      <button id="menu-toggle" class="btn-ghost menu-toggle" type="button" aria-label="Toggle navigation">Menu</button>
+      <a class="brand" href="index.html">
+        <span class="brand-mark">LP</span>
+        <span>Link Monitor Docs</span>
+      </a>
+      <span class="version-pill">v0.10.x</span>
+    </div>
+    <div class="topbar-actions">
+      <button id="search-trigger" class="btn-ghost" type="button">Search <span class="kbd">Ctrl K</span></button>
+      <button id="theme-toggle" class="btn-ghost" type="button">Light</button>
+      <a class="btn-ghost" href="https://github.com/callumau/link_ping_prometheus" target="_blank" rel="noopener">GitHub</a>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside id="sidebar" class="sidebar" aria-label="Documentation navigation">
+      <div class="nav-group">
+        <div class="nav-group-title">Start Here</div>
+        <a class="nav-link" href="index.html">Overview</a>
+        <a class="nav-link" href="getting-started.html">Setup Guide (Win / Linux / Mac)</a>
+        <a class="nav-link" href="alloy-and-grafana.html">Grafana Alloy &amp; Dashboards</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">Operate &amp; Harden</div>
+        <a class="nav-link active" href="operations.html">Updating &amp; Operations</a>
+        <a class="nav-link" href="security.html">Security &amp; Hardening</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">Deep Dive</div>
+        <a class="nav-link" href="architecture.html">Architecture, Wire &amp; PromQL</a>
+        <a class="nav-link" href="reference.html">CLI Flags &amp; Metrics Reference</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">Project</div>
+        <a class="nav-link" href="https://github.com/callumau/link_ping_prometheus/blob/main/THREAT-MODEL.md" target="_blank" rel="noopener">Threat Model ↗</a>
+        <a class="nav-link" href="https://github.com/callumau/link_ping_prometheus/blob/main/SECURITY.md" target="_blank" rel="noopener">Security Policy ↗</a>
+        <a class="nav-link" href="https://github.com/callumau/link_ping_prometheus/releases" target="_blank" rel="noopener">Releases ↗</a>
+      </div>
+    </aside>
+
+    <main class="content">
+      <p class="eyebrow">Day-2 Operations</p>
+      <h1>Updating, Rotation &amp; Troubleshooting</h1>
+      <p class="lead">
+        Safe upgrade procedures with cryptographic verification for Windows, Linux, macOS, Docker, and Ansible — plus
+        zero-downtime HMAC secret rotation, hot-reloading targets, health checks, and real-world troubleshooting.
+      </p>
+
+      <h2 id="updating">1. Updating Safely (With Rollback)</h2>
+      <div class="callout info">
+        <div class="callout-title">Upgrade Order for Fleets</div>
+        <p>
+          Always upgrade <strong>echo servers first</strong>, then clients. All minor versions within the same major
+          release interoperate seamlessly, so you can roll through sites one host at a time with zero flag day.
+        </p>
+      </div>
+
+      <div class="tabs" data-sync="os">
+        <div class="tab-bar" role="tablist">
+          <button class="tab-btn" type="button" role="tab" data-tab="windows">Windows</button>
+          <button class="tab-btn" type="button" role="tab" data-tab="linux">Linux</button>
+          <button class="tab-btn" type="button" role="tab" data-tab="macos">macOS</button>
+        </div>
+
+        <div class="tab-panel" data-tab="windows">
+          <p><strong>MSI In-Place Upgrade (elevated PowerShell):</strong></p>
+          <pre><code>$ErrorActionPreference = 'Stop'
+$tag = (Invoke-RestMethod "https://api.github.com/repos/callumau/link_ping_prometheus/releases/latest").tag_name
+$ver = $tag.TrimStart("v")
+$msi = "link_ping_prometheus_${ver}_windows_amd64.msi"
+Invoke-WebRequest "https://github.com/callumau/link_ping_prometheus/releases/download/$tag/$msi" -OutFile $msi
+
+# Verify SLSA build provenance with GitHub CLI (fail closed before installing)
+gh attestation verify $msi --repo callumau/link_ping_prometheus
+if ($LASTEXITCODE -ne 0) { throw "SLSA attestation verification failed (exit $LASTEXITCODE)" }
+
+# Upgrade in place (preserves your service Environment secrets; pass SERVICE_ARGS=... if customised)
+Start-Process msiexec.exe -Wait -ArgumentList "/i `"$PWD\$msi`" /qn"
+
+# Confirm new version via /metrics
+(Invoke-WebRequest http://127.0.0.1:2112/metrics -UseBasicParsing).Content -split "`n" | Select-String '^link_ping_build_info'</code></pre>
+          <div class="why-box">
+            <strong>What this runs &amp; why:</strong>
+            <ul>
+              <li><code>gh attestation verify</code> cryptographically proves the MSI was built by this repository's official GitHub Actions release pipeline; checking <code>$LASTEXITCODE</code> ensures a failed verification aborts before <code>msiexec</code> runs.</li>
+              <li>Running the newer MSI stops the service cleanly, replaces <code>link_ping_prometheus.exe</code>, and restarts it. Your protected registry <code>Environment</code> secrets remain intact.</li>
+            </ul>
+          </div>
+
+          <p><strong>Standalone <code>.exe</code> Binary Swap:</strong></p>
+          <pre><code>Stop-Service link_ping_prometheus
+Copy-Item "C:\Program Files\link_ping_prometheus\link_ping_prometheus.exe" "C:\Program Files\link_ping_prometheus\link_ping_prometheus.exe.bak" -Force
+Copy-Item ".\link_ping_prometheus.exe" "C:\Program Files\link_ping_prometheus\link_ping_prometheus.exe" -Force
+Start-Service link_ping_prometheus</code></pre>
+        </div>
+
+        <div class="tab-panel" data-tab="linux">
+          <pre><code>set -euo pipefail
+
+# 1. Download latest archive, checksums, and Sigstore bundle
+ARCH=$(uname -m | sed 's/aarch64/arm64/')
+TAG=$(curl -fsSL https://api.github.com/repos/callumau/link_ping_prometheus/releases/latest \
+  | grep -m1 '"tag_name":' | cut -d'"' -f4)
+TAR="link_ping_prometheus_Linux_${ARCH}.tar.gz"
+
+curl -fsSLO "https://github.com/callumau/link_ping_prometheus/releases/download/${TAG}/${TAR}"
+curl -fsSLO "https://github.com/callumau/link_ping_prometheus/releases/download/${TAG}/checksums.txt"
+curl -fsSLO "https://github.com/callumau/link_ping_prometheus/releases/download/${TAG}/checksums.txt.sigstore.json"
+
+# 2. Verify Cosign signature on checksums.txt + SHA-256 of the tarball (fail closed)
+command -v cosign &gt;/dev/null 2&gt;&amp;1 || { echo "cosign is required to verify checksums.txt" &gt;&amp;2; exit 1; }
+cosign verify-blob --bundle checksums.txt.sigstore.json \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity "https://github.com/callumau/link_ping_prometheus/.github/workflows/release.yml@refs/tags/${TAG}" \
+  checksums.txt
+sha256sum --check --ignore-missing checksums.txt
+
+# 3. Backup current binary, swap atomically, and restart
+tar -xzf "${TAR}" link_ping_prometheus
+sudo cp /usr/local/bin/link_ping_prometheus /usr/local/bin/link_ping_prometheus.bak
+sudo install -m 0755 link_ping_prometheus /usr/local/bin/link_ping_prometheus.new
+sudo mv -f /usr/local/bin/link_ping_prometheus.new /usr/local/bin/link_ping_prometheus
+sudo systemctl restart link_ping_prometheus
+
+# 4. Verify live version &amp; readiness
+curl -s http://127.0.0.1:2112/readyz
+curl -s http://127.0.0.1:2112/metrics | grep '^link_ping_build_info'
+rm -f "${TAR}" checksums.txt checksums.txt.sigstore.json link_ping_prometheus</code></pre>
+          <div class="why-box">
+            <strong>What this runs &amp; why:</strong>
+            <ul>
+              <li>Fails closed (<code>set -euo pipefail</code>) unless <code>cosign</code> verifies the keyless Sigstore signature on <code>checksums.txt</code> AND <code>sha256sum</code> matches the downloaded tarball.</li>
+              <li><code>mv -f ...new /usr/local/bin/link_ping_prometheus</code> atomically swaps the inode (never overwrites a running binary in-place, avoiding <code>ETXTBSY</code>), and keeps <code>.bak</code> for instant rollback (<code>sudo mv /usr/local/bin/link_ping_prometheus.bak /usr/local/bin/link_ping_prometheus &amp;&amp; sudo systemctl restart link_ping_prometheus</code>).</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="tab-panel" data-tab="macos">
+          <pre><code>set -euo pipefail
+
+ARCH=$(uname -m)
+TAG=$(curl -fsSL https://api.github.com/repos/callumau/link_ping_prometheus/releases/latest \
+  | grep -m1 '"tag_name":' | cut -d'"' -f4)
+TAR="link_ping_prometheus_Darwin_${ARCH}.tar.gz"
+
+curl -fsSLO "https://github.com/callumau/link_ping_prometheus/releases/download/${TAG}/${TAR}"
+curl -fsSLO "https://github.com/callumau/link_ping_prometheus/releases/download/${TAG}/checksums.txt"
+curl -fsSLO "https://github.com/callumau/link_ping_prometheus/releases/download/${TAG}/checksums.txt.sigstore.json"
+
+# Verify Cosign signature + SHA-256 checksum (fail closed)
+command -v cosign &gt;/dev/null 2&gt;&amp;1 || { echo "cosign is required (brew install cosign)" &gt;&amp;2; exit 1; }
+cosign verify-blob --bundle checksums.txt.sigstore.json \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity "https://github.com/callumau/link_ping_prometheus/.github/workflows/release.yml@refs/tags/${TAG}" \
+  checksums.txt
+shasum -a 256 -c checksums.txt --ignore-missing
+
+tar -xzf "${TAR}" link_ping_prometheus
+sudo cp /usr/local/bin/link_ping_prometheus /usr/local/bin/link_ping_prometheus.bak
+sudo install -m 0755 link_ping_prometheus /usr/local/bin/link_ping_prometheus.new
+sudo mv -f /usr/local/bin/link_ping_prometheus.new /usr/local/bin/link_ping_prometheus
+
+# Restart LaunchDaemon if installed
+sudo launchctl kickstart -k system/io.prometheus.link-ping-prometheus 2&gt;/dev/null || true
+curl -s http://127.0.0.1:2112/metrics | grep '^link_ping_build_info'
+rm -f "${TAR}" checksums.txt checksums.txt.sigstore.json link_ping_prometheus</code></pre>
+          <div class="why-box">
+            <strong>What this runs &amp; why:</strong> Verifies the Cosign signature on <code>checksums.txt</code> and the archive SHA-256 (failing closed on error), atomically replaces the binary while keeping a <code>.bak</code> rollback copy, and uses <code>launchctl kickstart -k</code> to cleanly restart the daemon.
+          </div>
+        </div>
+      </div>
+
+      <h3>Updating Docker &amp; Ansible Deployments</h3>
+      <pre><code># Docker: pull latest multi-arch scratch image and recreate
+docker pull ghcr.io/callumau/link_ping_prometheus:latest
+docker rm -f link_ping &amp;&amp; docker run -d --name link_ping ...
+
+# Ansible fleet rollout: bump link_ping_version in group_vars and re-run
+ansible-playbook -i deploy/ansible/inventory.yml deploy/ansible/mesh.yml</code></pre>
+
+      <h2 id="secret-rotation">2. Zero-Downtime HMAC Secret Rotation</h2>
+      <p>Rotate <code>LINK_PING_ECHO_SECRET</code> across an active fleet with zero dropped probes:</p>
+      <ol class="steps">
+        <li><strong>Servers first:</strong> Set <code>LINK_PING_ECHO_SECRET=&lt;NEW&gt;</code> AND <code>LINK_PING_ECHO_SECRET_OLD=&lt;OLD&gt;</code> on every echo server and restart them. Servers now accept both secrets.</li>
+        <li><strong>Clients next:</strong> Update <code>LINK_PING_ECHO_SECRET=&lt;NEW&gt;</code> on every client and restart them. Confirm <code>link_server_probes_dropped_total{reason="hmac"}</code> stays at 0.</li>
+        <li><strong>Clean up servers:</strong> Remove <code>LINK_PING_ECHO_SECRET_OLD</code> from every server and restart. The old secret is now completely retired.</li>
+      </ol>
+
+      <h2 id="day-two">3. Hot Reload, Health Endpoints &amp; Tuning</h2>
+      <ul>
+        <li><strong>Hot-reloading <code>targets.json</code>:</strong> On Linux/macOS run <code>sudo systemctl reload link_ping_prometheus</code> (or <code>kill -HUP</code>). On Windows services (no <code>SIGHUP</code>), pass <code>-targets-reload-interval=30s</code>. Removed targets automatically withdraw their Prometheus series so stale <code>link_up=1</code> gauges vanish; a broken JSON edit keeps the previous targets running safely.</li>
+        <li><strong>Live inspection endpoints:</strong>
+          <ul>
+            <li><code>GET /healthz</code> — always <code>200 ok</code> while process is alive (unauthenticated).</li>
+            <li><code>GET /readyz</code> — returns <code>503</code> if a client-mode agent has no target with a live socket (unauthenticated).</li>
+            <li><code>GET /status</code> — JSON snapshot of every target's live RTT, jitter, RTO, Path MTU, consecutive misses, plus process heap/GC/goroutine telemetry (auth-gated and concurrency-capped like <code>/metrics</code>).</li>
+          </ul>
+        </li>
+        <li><strong>Path MTU sweeps:</strong> Enabled every 5 minutes by default on UDP targets (<code>-mtu-sweep=5m</code>). Uses a dedicated DF-set socket and separate counters (<code>link_mtu_probes_sent_total</code> / <code>link_mtu_probes_lost_total</code>) so MTU probing never pollutes your main packet-loss ratio.</li>
+        <li><strong>Memory tuning:</strong> Default <code>GOMEMLIMIT</code> is <code>128MiB</code>. For quiet agents with periodic scrapes where you want unused heap returned promptly to the OS, add <code>-mem-scavenge=5m</code>. Leave <code>-metrics-gzip=false</code> unless exporting hundreds of targets.</li>
+      </ul>
+
+      <h2 id="troubleshooting">4. Troubleshooting Common Real-World Issues</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Symptom</th>
+              <th>Likely Cause</th>
+              <th>How to Confirm &amp; Fix</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>UDP probes show 100% loss, server receives packets</td>
+              <td>Clock skew &gt;30 s with HMAC enabled, or mismatched <code>LINK_PING_ECHO_SECRET</code></td>
+              <td>Check <code>link_server_probes_dropped_total{reason="replay"}</code> and <code>{reason="hmac"}</code> on the server. Synchronise NTP/W32Time or verify both ends share the identical secret.</td>
+            </tr>
+            <tr>
+              <td>Linux ICMP target stays down / dial retry errors</td>
+              <td>Kernel <code>net.ipv4.ping_group_range</code> excludes <code>nobody</code></td>
+              <td>Run <code>cat /proc/sys/net/ipv4/ping_group_range</code>. Set <code>net.ipv4.ping_group_range = 0 2147483647</code> in <code>/etc/sysctl.d/99-link-ping-icmp.conf</code> and apply with <code>sudo sysctl --system</code>.</td>
+            </tr>
+            <tr>
+              <td>ICMP target shows sporadic 2–10% loss while UDP to same site shows 0%</td>
+              <td>Router Control Plane Policing (CoPP) rate-limiting ICMP</td>
+              <td>Normal on core routers. Raise per-target ICMP interval to <code>1s</code>–<code>2s</code>, or switch to Point-to-Point UDP echo if you control a host behind the router.</td>
+            </tr>
+            <tr>
+              <td><code>link_up == 1</code>, 0% loss, but users report broken transfers / hanging SSH</td>
+              <td>VPN/tunnel MTU blackhole (PMTUD broken)</td>
+              <td>Inspect <code>link_path_mtu_bytes</code> and <code>link_mtu_probes_lost_total</code>. Lower interface/tunnel MTU or fix TCP MSS clamping and ICMP Fragmentation Needed filtering.</td>
+            </tr>
+            <tr>
+              <td>Windows service exits immediately on start</td>
+              <td>Missing <code>-allow</code> in server mode, plaintext Basic Auth without TLS, or unreadable file DACL</td>
+              <td>Inspect <code>C:\ProgramData\link_ping_prometheus\logs\service.log</code> and Windows Event Viewer → Application (source <code>link_ping_prometheus</code>).</td>
+            </tr>
+            <tr>
+              <td><code>link_probes_send_errors_total</code> rising</td>
+              <td>Local NIC down, missing route, or local firewall blocking outbound packets</td>
+              <td>This is a local host issue (excluded from wire loss). Check routing table (<code>ip route</code> / <code>route print</code>) and host firewall.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <nav class="page-nav" aria-label="Page navigation">
+        <a href="alloy-and-grafana.html">
+          <span class="dir">← Previous</span>
+          <span class="title">Grafana Alloy &amp; Dashboards</span>
+        </a>
+        <a class="next" href="security.html">
+          <span class="dir">Next →</span>
+          <span class="title">Security &amp; Hardening</span>
+        </a>
+      </nav>
+    </main>
+
+    <aside class="toc" aria-label="On this page">
+      <div class="toc-title">On this page</div>
+      <a href="#updating">1. Updating Safely</a>
+      <a href="#secret-rotation">2. HMAC Secret Rotation</a>
+      <a href="#day-two">3. Hot Reload &amp; Tuning</a>
+      <a href="#troubleshooting">4. Troubleshooting</a>
+    </aside>
+  </div>
+  <script src="assets/docs.js"></script>
+</body>
+</html>

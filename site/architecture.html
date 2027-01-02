@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Architecture, Wire Protocol &amp; PromQL — Link Monitor Docs</title>
+  <meta name="description" content="Internal wire protocol, RFC 6298 adaptive RTO, RFC 3550 jitter, exact metrics balance invariant, and copy-paste PromQL recipes for link_ping_prometheus.">
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div style="display:flex;align-items:center;gap:10px;">
+      <button id="menu-toggle" class="btn-ghost menu-toggle" type="button" aria-label="Toggle navigation">Menu</button>
+      <a class="brand" href="index.html">
+        <span class="brand-mark">LP</span>
+        <span>Link Monitor Docs</span>
+      </a>
+      <span class="version-pill">v0.10.x</span>
+    </div>
+    <div class="topbar-actions">
+      <button id="search-trigger" class="btn-ghost" type="button">Search <span class="kbd">Ctrl K</span></button>
+      <button id="theme-toggle" class="btn-ghost" type="button">Light</button>
+      <a class="btn-ghost" href="https://github.com/callumau/link_ping_prometheus" target="_blank" rel="noopener">GitHub</a>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside id="sidebar" class="sidebar" aria-label="Documentation navigation">
+      <div class="nav-group">
+        <div class="nav-group-title">Start Here</div>
+        <a class="nav-link" href="index.html">Overview</a>
+        <a class="nav-link" href="getting-started.html">Setup Guide (Win / Linux / Mac)</a>
+        <a class="nav-link" href="alloy-and-grafana.html">Grafana Alloy &amp; Dashboards</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">Operate &amp; Harden</div>
+        <a class="nav-link" href="operations.html">Updating &amp; Operations</a>
+        <a class="nav-link" href="security.html">Security &amp; Hardening</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">Deep Dive</div>
+        <a class="nav-link active" href="architecture.html">Architecture, Wire &amp; PromQL</a>
+        <a class="nav-link" href="reference.html">CLI Flags &amp; Metrics Reference</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">Project</div>
+        <a class="nav-link" href="https://github.com/callumau/link_ping_prometheus/blob/main/THREAT-MODEL.md" target="_blank" rel="noopener">Threat Model ↗</a>
+        <a class="nav-link" href="https://github.com/callumau/link_ping_prometheus/blob/main/SECURITY.md" target="_blank" rel="noopener">Security Policy ↗</a>
+        <a class="nav-link" href="https://github.com/callumau/link_ping_prometheus/releases" target="_blank" rel="noopener">Releases ↗</a>
+      </div>
+    </aside>
+
+    <main class="content">
+      <p class="eyebrow">Engineering Internals</p>
+      <h1>Architecture, Wire Protocol &amp; PromQL</h1>
+      <p class="lead">
+        How <code>link_ping_prometheus</code> keeps latency, packet loss, and jitter mathematically exact across WAN
+        outages, clock steps, and reloads — plus ready-to-use PromQL expressions.
+      </p>
+
+      <h2 id="wire-protocol">1. UDP Wire Frame Layout</h2>
+      <p>
+        Every UDP probe is a compact 24-byte datagram (32 bytes with <code>-echo-secret</code>, plus up to 1,400 bytes
+        of deterministic pattern payload when <code>-payload</code> is enabled):
+      </p>
+
+      <div class="wire-frame" role="img" aria-label="Wire frame layout: 8 byte magic, 8 byte sequence, 8 byte timestamp, optional 8 byte HMAC tag, optional up to 1400 byte pattern payload">
+        <div class="wire-cell">
+          <div class="bytes">Bytes 0–7 (8 B)</div>
+          <div class="label">Magic Header</div>
+          <div class="sub"><code>LNKPING\x00</code></div>
+        </div>
+        <div class="wire-cell">
+          <div class="bytes">Bytes 8–15 (8 B)</div>
+          <div class="label">Sequence</div>
+          <div class="sub">uint64 LE (monotonic)</div>
+        </div>
+        <div class="wire-cell">
+          <div class="bytes">Bytes 16–23 (8 B)</div>
+          <div class="label">Timestamp / Nonce</div>
+          <div class="sub">Unix ns uint64 LE</div>
+        </div>
+        <div class="wire-cell opt">
+          <div class="bytes">Bytes 24–31 (opt 8 B)</div>
+          <div class="label">HMAC-SHA256 Tag</div>
+          <div class="sub">Full-frame (truncated 64-bit)</div>
+        </div>
+      </div>
+
+      <p>
+        Optional pattern payload bytes (<code>0–1400 B</code>) follow immediately after the header/tag. The client stamps
+        the receive instant <em>before</em> running SHA-256 verification so cryptographic work never biases sub-millisecond
+        LAN RTT measurements.
+      </p>
+
+      <h2 id="timing">2. Monotonic RTT, Adaptive RTO &amp; Jitter</h2>
+      <ul>
+        <li><strong>Monotonic RTT:</strong> The client records send and receive instants using Go's monotonic clock (and Windows <code>QueryPerformanceCounter</code> for sub-millisecond precision). The wire timestamp is used strictly as an echo nonce and for the server's ±30 s replay guard — never for client RTT subtraction.</li>
+        <li><strong>RFC 6298 Adaptive RTO:</strong> Enabled by default (<code>-adaptive=true</code>). Smooths RTT (<code>SRTT</code>) and variance (<code>RTTVAR</code>) with an adaptive floor of <code>max(200ms, 2 × SRTT)</code> and exponential doubling on consecutive timeouts up to <code>max(3s, -timeout)</code>.</li>
+        <li><strong>RFC 3550 Jitter:</strong> Smoothed <code>|ΔRTT| / 16</code> computed strictly across consecutive sequence numbers so recovery after packet loss never injects an artificial jitter spike.</li>
+        <li><strong><code>link_up</code> hysteresis:</strong> Drops from <code>1</code> to <code>0</code> only after <strong>3 consecutive timeouts</strong> (<code>LinkUpMissThreshold</code>) or 3 consecutive local write failures, preventing single-packet flapping.</li>
+      </ul>
+
+      <h2 id="balance">3. Exact Metrics Balance Invariant</h2>
+      <p>Across every non-shutdown probe lifecycle path (echo match, timeout sweep, reconnect flush, panic recovery):</p>
+      <pre><code>link_probes_sent_total ==
+    link_rtt_seconds_count
+  + link_probes_timed_out_total
+  + link_probes_corrupted_total
+  + link_probes_inflight</code></pre>
+      <p>
+        Local socket errors (<code>link_probes_send_errors_total</code>), window-cap skips
+        (<code>link_probes_throttled_total</code>), and DF-bit MTU probes (<code>link_mtu_probes_sent_total</code>)
+        stay strictly outside this balance so local host issues or MTU discovery never fabricate wire packet loss.
+      </p>
+
+      <h2 id="promql">4. Essential PromQL Recipes</h2>
+      <div class="callout info">
+        <div class="callout-title">Always Match Rate Windows</div>
+        <p>
+          In every ratio query, keep the numerator and denominator <code>rate()</code> windows identical (e.g. both
+          <code>[5m]</code>) so agent restarts or scrape gaps never skew percentages above 100% or below 0%.
+        </p>
+      </div>
+
+      <pre><code># True Packet Loss (%) over 5 minutes
+100 * rate(link_probes_timed_out_total[5m]) / rate(link_probes_sent_total[5m])
+
+# Median (p50) and Tail (p99) Latency in milliseconds
+1000 * histogram_quantile(0.50, sum by (le, source, target) (rate(link_rtt_seconds_bucket[5m])))
+1000 * histogram_quantile(0.99, sum by (le, source, target) (rate(link_rtt_seconds_bucket[5m])))
+
+# Mean RTT in milliseconds
+1000 * rate(link_rtt_seconds_sum[5m]) / rate(link_rtt_seconds_count[5m])
+
+# Filter specifically for P2P UDP links vs ICMP fallback targets
+link_up * on(source, target, address) group_left(protocol) link_target_info{protocol="udp"}
+link_up * on(source, target, address) group_left(protocol) link_target_info{protocol="icmp"}
+
+# Detect Path MTU shrink compared to 24h high-water mark
+link_path_mtu_bytes &lt; max_over_time(link_path_mtu_bytes[24h])</code></pre>
+
+      <nav class="page-nav" aria-label="Page navigation">
+        <a href="security.html">
+          <span class="dir">← Previous</span>
+          <span class="title">Security &amp; Hardening</span>
+        </a>
+        <a class="next" href="reference.html">
+          <span class="dir">Next →</span>
+          <span class="title">CLI Flags &amp; Metrics Reference</span>
+        </a>
+      </nav>
+    </main>
+
+    <aside class="toc" aria-label="On this page">
+      <div class="toc-title">On this page</div>
+      <a href="#wire-protocol">1. UDP Wire Frame</a>
+      <a href="#timing">2. RTT, RTO &amp; Jitter</a>
+      <a href="#balance">3. Metrics Balance</a>
+      <a href="#promql">4. PromQL Recipes</a>
+    </aside>
+  </div>
+  <script src="assets/docs.js"></script>
+</body>
+</html>

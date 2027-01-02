@@ -36,7 +36,9 @@ pages here go deeper.
 | --- | --- |
 | [Architecture](architecture.md) | Package layout, concurrency model, metrics balance, reload/straggler lifecycle, and security boundaries |
 | [Wire protocol](wire-protocol.md) | The 24/32-byte UDP datagram, HMAC coverage, and MTU sweep probes |
-| [Security](security.md) | Allowlist, HMAC, the replay window, metrics auth and TLS |
+| [Security](security.md) | Allowlist, HMAC, the replay window, `/probe` controls, metrics auth and TLS |
+| [Cyber review report](cyber-review-report.md) | Full-codebase security audit findings, remediations, and dependency review |
+| [Threat model](../THREAT-MODEL.md) | Principals, assets, trust boundaries, and enforced security invariants |
 | [Release signing](release-signing.md) | Code-signing the Windows binaries: cosign/SLSA vs Authenticode, and the free/OSS options |
 | [Long-term test](long-term-test.md) | Running the Linux + Windows pair for days: setup, daily checks, exit criteria |
 | [Development](development.md) | Building, testing, code structure, and contributing |

@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CLI Flags &amp; Metrics Reference — Link Monitor Docs</title>
+  <meta name="description" content="Complete reference of CLI flags, environment variables, Prometheus metrics, and targets.json schema for link_ping_prometheus.">
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div style="display:flex;align-items:center;gap:10px;">
+      <button id="menu-toggle" class="btn-ghost menu-toggle" type="button" aria-label="Toggle navigation">Menu</button>
+      <a class="brand" href="index.html">
+        <span class="brand-mark">LP</span>
+        <span>Link Monitor Docs</span>
+      </a>
+      <span class="version-pill">v0.10.x</span>
+    </div>
+    <div class="topbar-actions">
+      <button id="search-trigger" class="btn-ghost" type="button">Search <span class="kbd">Ctrl K</span></button>
+      <button id="theme-toggle" class="btn-ghost" type="button">Light</button>
+      <a class="btn-ghost" href="https://github.com/callumau/link_ping_prometheus" target="_blank" rel="noopener">GitHub</a>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside id="sidebar" class="sidebar" aria-label="Documentation navigation">
+      <div class="nav-group">
+        <div class="nav-group-title">Start Here</div>
+        <a class="nav-link" href="index.html">Overview</a>
+        <a class="nav-link" href="getting-started.html">Setup Guide (Win / Linux / Mac)</a>
+        <a class="nav-link" href="alloy-and-grafana.html">Grafana Alloy &amp; Dashboards</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">Operate &amp; Harden</div>
+        <a class="nav-link" href="operations.html">Updating &amp; Operations</a>
+        <a class="nav-link" href="security.html">Security &amp; Hardening</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">Deep Dive</div>
+        <a class="nav-link" href="architecture.html">Architecture, Wire &amp; PromQL</a>
+        <a class="nav-link active" href="reference.html">CLI Flags &amp; Metrics Reference</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">Project</div>
+        <a class="nav-link" href="https://github.com/callumau/link_ping_prometheus/blob/main/THREAT-MODEL.md" target="_blank" rel="noopener">Threat Model ↗</a>
+        <a class="nav-link" href="https://github.com/callumau/link_ping_prometheus/blob/main/SECURITY.md" target="_blank" rel="noopener">Security Policy ↗</a>
+        <a class="nav-link" href="https://github.com/callumau/link_ping_prometheus/releases" target="_blank" rel="noopener">Releases ↗</a>
+      </div>
+    </aside>
+
+    <main class="content">
+      <p class="eyebrow">Reference</p>
+      <h1>CLI Flags, Environment &amp; Metrics</h1>
+      <p class="lead">
+        Complete operational reference matching the compiled Go binary. Prefer environment variables over CLI flags for
+        all secrets so credentials never appear in process listings.
+      </p>
+
+      <h2 id="env-vars">1. Environment Variables</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Variable</th><th>Purpose</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>LINK_PING_ECHO_SECRET</code></td><td>Shared HMAC-SHA256 secret (≥16 chars recommended; 32 random hex bytes ideal) for UDP echo authentication</td></tr>
+            <tr><td><code>LINK_PING_ECHO_SECRET_OLD</code></td><td>Previous HMAC secret accepted by servers during zero-downtime secret rotation</td></tr>
+            <tr><td><code>LINK_PING_METRICS_USER</code></td><td>HTTP Basic Auth username for <code>/metrics</code>, <code>/status</code>, and <code>/probe</code> (no <code>:</code> allowed)</td></tr>
+            <tr><td><code>LINK_PING_METRICS_PASS</code></td><td>HTTP Basic Auth password (requires TLS unless <code>-metrics-allow-insecure</code> is set)</td></tr>
+            <tr><td><code>GOMEMLIMIT</code></td><td>Go soft memory limit (defaults to <code>128MiB</code> when unset)</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 id="flags">2. CLI Flags</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Flag</th><th>Default</th><th>Description</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>-mode</code></td><td><code>server</code></td><td>Operation mode: <code>server</code>, <code>client</code>, <code>both</code>, or <code>probe</code></td></tr>
+            <tr><td><code>-listen</code></td><td><code>:4000</code></td><td>Server UDP listen address</td></tr>
+            <tr><td><code>-allow</code></td><td><code>""</code></td><td>Server fail-closed client IP/CIDR allowlist (comma-separated, max 256)</td></tr>
+            <tr><td><code>-allow-from-targets</code></td><td><code>false</code></td><td>Derive server allowlist from <code>-targets</code> (IP literals only) and skip local <code>-source</code></td></tr>
+            <tr><td><code>-target</code></td><td><code>""</code></td><td>Single UDP target (<code>host:port</code>)</td></tr>
+            <tr><td><code>-targets</code></td><td><code>""</code></td><td>Path to JSON targets file (supports <code>"protocol": "udp"</code> or <code>"icmp"</code>)</td></tr>
+            <tr><td><code>-targets-reload-interval</code></td><td><code>0</code></td><td>Poll <code>-targets</code> at this interval (Unix also supports <code>SIGHUP</code>)</td></tr>
+            <tr><td><code>-source</code></td><td>hostname</td><td><code>source</code> label on all exported metrics</td></tr>
+            <tr><td><code>-interval</code></td><td><code>500ms</code></td><td>Probe send interval (minimum <code>1ms</code>)</td></tr>
+            <tr><td><code>-timeout</code></td><td><code>1s</code></td><td>Base/initial probe timeout</td></tr>
+            <tr><td><code>-adaptive</code></td><td><code>true</code></td><td>Enable RFC 6298 adaptive RTO</td></tr>
+            <tr><td><code>-reconnect-interval</code></td><td><code>5m</code></td><td>Socket lifetime before re-dialling for DNS re-resolution</td></tr>
+            <tr><td><code>-payload</code></td><td><code>0</code></td><td>Extra pattern payload bytes (<code>0–1400</code>) validated on echo</td></tr>
+            <tr><td><code>-mtu-sweep</code></td><td><code>5m</code></td><td>Periodic DF-bit Path MTU sweep interval (<code>0</code> disables; UDP targets)</td></tr>
+            <tr><td><code>-dscp</code></td><td><code>0</code></td><td>DSCP marking <code>0–63</code> (e.g. <code>46</code> = EF; best-effort on Linux)</td></tr>
+            <tr><td><code>-echo-secret</code> / <code>-echo-secret-old</code></td><td><code>""</code></td><td>HMAC secrets (prefer environment variables above)</td></tr>
+            <tr><td><code>-hmac-coverage</code></td><td><code>full-frame</code></td><td>Client HMAC coverage: <code>full-frame</code> (header + payload) or <code>header</code> (v0.7 interop)</td></tr>
+            <tr><td><code>-metrics</code></td><td><code>127.0.0.1:2112</code></td><td>HTTP listener for <code>/metrics</code>, <code>/probe</code>, <code>/status</code>, <code>/healthz</code>, <code>/readyz</code></td></tr>
+            <tr><td><code>-metrics-user</code> / <code>-metrics-pass</code></td><td><code>""</code></td><td>Basic Auth credentials (prefer environment variables)</td></tr>
+            <tr><td><code>-metrics-tls-cert</code> / <code>-metrics-tls-key</code></td><td><code>""</code></td><td>TLS certificate and private key paths (auto-reloaded on renewal)</td></tr>
+            <tr><td><code>-metrics-allow-insecure</code></td><td><code>false</code></td><td>Allow Basic Auth over plaintext HTTP</td></tr>
+            <tr><td><code>-metrics-gzip</code></td><td><code>false</code></td><td>Gzip-compress <code>/metrics</code> responses</td></tr>
+            <tr><td><code>-probe-endpoint</code></td><td><code>false</code></td><td>Enable on-demand <code>/probe</code> alongside static modes (auto-enabled in <code>-mode=probe</code>)</td></tr>
+            <tr><td><code>-probe-idle-ttl</code></td><td><code>5m</code></td><td>Evict an idle <code>/probe</code> target after this long without scrapes</td></tr>
+            <tr><td><code>-probe-max-targets</code></td><td><code>256</code></td><td>Maximum concurrent on-demand <code>/probe</code> targets</td></tr>
+            <tr><td><code>-probe-allow</code></td><td><code>""</code></td><td>Optional comma-separated IP/CIDR allowlist restricting <code>/probe</code> destinations (required with <code>-probe-allow-remote</code>)</td></tr>
+            <tr><td><code>-probe-allow-remote</code></td><td><code>false</code></td><td>Allow <code>/probe</code> on non-loopback <code>-metrics</code> (requires Basic Auth, TLS, and <code>-probe-allow</code>)</td></tr>
+            <tr><td><code>-probe-warmup</code></td><td><code>1s</code></td><td>Max wait for an initial echo on the first scrape of a new <code>/probe</code> target</td></tr>
+            <tr><td><code>-mem-scavenge</code></td><td><code>0</code></td><td>Periodic heap scavenge interval (<code>0</code> disables; minimum <code>100ms</code>)</td></tr>
+            <tr><td><code>-json-logs</code></td><td><code>false</code></td><td>Emit structured JSON logs</td></tr>
+            <tr><td><code>-log-file</code></td><td><code>""</code></td><td>Verified rotating log file path (recommended under Windows SCM)</td></tr>
+            <tr><td><code>-log-file-max-mb</code> / <code>-log-file-max-backups</code> / <code>-log-file-max-age</code></td><td><code>10</code> / <code>5</code> / <code>28</code></td><td>Log rotation size (MB), retained files, and retention days</td></tr>
+            <tr><td><code>-svc</code></td><td><code>""</code></td><td>Service control action: <code>install</code>, <code>uninstall</code> (Windows), <code>start</code>, <code>stop</code>, <code>run</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 id="metrics">3. Prometheus Metrics</h2>
+      <p>
+        Client metrics carry labels <code>{source, target, address}</code>; server metrics carry
+        <code>{source, client}</code>. Histogram <code>link_rtt_seconds</code> uses explicit buckets
+        <code>{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 3.0}</code> seconds.
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Metric</th><th>Type</th><th>Description</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>link_up</code></td><td>Gauge</td><td><code>1</code> while echoes arrive; <code>0</code> after 3 consecutive timeouts or write errors</td></tr>
+            <tr><td><code>link_probes_sent_total</code></td><td>Counter</td><td>Total probes transmitted</td></tr>
+            <tr><td><code>link_probes_timed_out_total</code></td><td>Counter</td><td>Probes with no echo within RTO (true network loss)</td></tr>
+            <tr><td><code>link_probes_corrupted_total</code></td><td>Counter</td><td>Echoes with altered payload bytes (<code>-payload</code> mode)</td></tr>
+            <tr><td><code>link_probes_inflight</code></td><td>Gauge</td><td>Probes currently awaiting an echo or timeout</td></tr>
+            <tr><td><code>link_probes_send_errors_total</code></td><td>Counter</td><td>Local socket write errors (outside loss denominator)</td></tr>
+            <tr><td><code>link_probes_throttled_total</code></td><td>Counter</td><td>Sends skipped while pending window was full</td></tr>
+            <tr><td><code>link_rtt_seconds</code></td><td>Histogram</td><td>Monotonic round-trip latency in seconds</td></tr>
+            <tr><td><code>link_rtt_srtt_seconds</code></td><td>Gauge</td><td>Smoothed RTT estimate (RFC 6298)</td></tr>
+            <tr><td><code>link_rtt_jitter_seconds</code></td><td>Gauge</td><td>Smoothed RTT jitter (RFC 3550)</td></tr>
+            <tr><td><code>link_rto_seconds</code></td><td>Gauge</td><td>Current adaptive RTO</td></tr>
+            <tr><td><code>link_path_mtu_bytes</code></td><td>Gauge</td><td>Largest DF-set frame that round-trips (<code>-mtu-sweep</code>)</td></tr>
+            <tr><td><code>link_mtu_probes_sent_total</code> / <code>link_mtu_probes_lost_total</code></td><td>Counter</td><td>Separate DF-bit MTU sweep counters</td></tr>
+            <tr><td><code>link_target_info</code></td><td>Gauge</td><td>Target metadata (<code>1</code>) with <code>protocol</code> (<code>udp</code> or <code>icmp</code>)</td></tr>
+            <tr><td><code>link_prober_internal_errors_total</code></td><td>Counter</td><td>Prober internal health errors by <code>reason</code></td></tr>
+            <tr><td><code>link_server_probes_received_total</code></td><td>Counter</td><td>Validated probes received by echo server</td></tr>
+            <tr><td><code>link_server_probes_dropped_total</code></td><td>Counter</td><td>Dropped probes by <code>reason</code> (<code>allowlist</code>, <code>hmac</code>, <code>replay</code>, <code>dup</code>, <code>rate_ip</code>, <code>rate_global</code>, etc.)</td></tr>
+            <tr><td><code>link_server_echo_errors_total</code></td><td>Counter</td><td>Valid probes the server failed to write back</td></tr>
+            <tr><td><code>link_server_clock_skew_seconds</code></td><td>Gauge</td><td>Server minus client timestamp for authenticated probes</td></tr>
+            <tr><td><code>link_server_unauth_hmac_frames_total</code></td><td>Counter</td><td>Bare 32-byte HMAC frames reaching a secret-less server</td></tr>
+            <tr><td><code>link_metrics_auth_failures_total</code></td><td>Counter</td><td>Rejected HTTP Basic Auth attempts</td></tr>
+            <tr><td><code>link_ping_build_info</code></td><td>Gauge</td><td>Build version metadata (<code>1</code>)</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <nav class="page-nav" aria-label="Page navigation">
+        <a href="architecture.html">
+          <span class="dir">← Previous</span>
+          <span class="title">Architecture, Wire &amp; PromQL</span>
+        </a>
+        <div></div>
+      </nav>
+    </main>
+
+    <aside class="toc" aria-label="On this page">
+      <div class="toc-title">On this page</div>
+      <a href="#env-vars">1. Environment Variables</a>
+      <a href="#flags">2. CLI Flags</a>
+      <a href="#metrics">3. Prometheus Metrics</a>
+    </aside>
+  </div>
+  <script src="assets/docs.js"></script>
+</body>
+</html>

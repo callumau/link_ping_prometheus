@@ -148,3 +148,15 @@
   kernel CVEs are fixed by OS updates and a reboot, not by a link-monitor
   release. `govulncheck ./...` covers the Go dependency surface, not the
   kernel; keep the host on a supported, patched kernel.
+
+- On-demand `/probe` (`-mode=probe` or `-probe-endpoint`) is restricted to
+  loopback `-metrics` binds by default (`127.0.0.1`, `[::1]`, or `localhost`).
+  Enabling `-probe-allow-remote` on a non-loopback address requires HTTP Basic
+  auth, TLS, **and** an explicit destination `-probe-allow` IP/CIDR allowlist so
+  remote callers cannot probe arbitrary internal subnets or ports. On shared
+  multi-user hosts, set `-probe-allow` even on loopback. When `-probe-allow` is
+  set, hostnames are resolved once at entry creation, every returned IP is
+  verified against the allowlist, and the verified IP is pinned for all
+  subsequent dials to prevent DNS rebinding. Distinct `name` aliases per
+  `(protocol, address)` are capped at 4 and total concurrent targets at
+  `-probe-max-targets` (default 256).

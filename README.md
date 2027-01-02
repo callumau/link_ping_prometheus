@@ -66,13 +66,15 @@ You can also add `-probe-endpoint` to `-mode=client` or `-mode=both` (on `127.0.
 
 ## Dashboard & Guides
 
+Full interactive documentation (Windows, Linux & macOS copy-paste setup, Grafana Alloy, updating, and security hardening): **[Link Monitor Docs](https://callumau.github.io/link_ping_prometheus/)** (`site/`).
+
 [![Link Monitor dashboard](.docs/screenshot01.png)](.docs/screenshot01.png)
 
 Import [`grafana-dashboard.json`](grafana-dashboard.json) (Fleet Overview) and [`grafana-dashboard-detail.json`](grafana-dashboard-detail.json) (Link Detail drilldown) into Grafana (no datasource edits needed).
 
 - **Setup & Scraping:** [Grafana Alloy & Dashboard](docs/scraping.md) · [Targets file](docs/targets-file.md) · [Operations & tuning](docs/operations.md)
 - **Monitoring:** [PromQL examples](docs/promql.md) · [Alert rules](docs/alerting.md) (`rules/link-monitor.yml`)
-- **Internals:** [Wire protocol](docs/wire-protocol.md) · [Security](docs/security.md) · [Release signing](docs/release-signing.md) · [Development](docs/development.md)
+- **Security & Internals:** [Threat Model](THREAT-MODEL.md) · [Security Policy](SECURITY.md) · [Security Guide](docs/security.md) · [Cyber Review Report](docs/cyber-review-report.md) · [Wire protocol](docs/wire-protocol.md) · [Release signing](docs/release-signing.md) · [Development](docs/development.md)
 
 ## Code signing policy
 
@@ -120,7 +122,7 @@ Free code signing provided by [SignPath.io](https://about.signpath.io), certific
 | `-probe-idle-ttl` | `5m` | Stop an on-demand `/probe` target after this long without scrapes |
 | `-probe-max-targets` | `256` | Maximum concurrent on-demand `/probe` targets |
 | `-probe-allow` | `""` | Optional comma-separated IP/CIDR allowlist for `/probe` destinations |
-| `-probe-allow-remote` | `false` | Allow `/probe` on non-loopback `-metrics` (requires Basic auth + TLS) |
+| `-probe-allow-remote` | `false` | Allow `/probe` on non-loopback `-metrics` (requires Basic auth, TLS, and `-probe-allow`) |
 | `-probe-warmup` | `1s` | Max wait for initial echo on first `/probe` scrape (`0` disables) |
 
 ### Metrics

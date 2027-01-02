@@ -1,0 +1,574 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Setup Guide (Windows, Linux &amp; macOS) — Link Monitor Docs</title>
+  <meta name="description" content="Step-by-step copy-paste setup guide for Windows, Linux, and macOS with explanations of every command for Point-to-Point UDP, ICMP fallback, and hybrid deployments.">
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div style="display:flex;align-items:center;gap:10px;">
+      <button id="menu-toggle" class="btn-ghost menu-toggle" type="button" aria-label="Toggle navigation">Menu</button>
+      <a class="brand" href="index.html">
+        <span class="brand-mark">LP</span>
+        <span>Link Monitor Docs</span>
+      </a>
+      <span class="version-pill">v0.10.x</span>
+    </div>
+    <div class="topbar-actions">
+      <button id="search-trigger" class="btn-ghost" type="button">Search <span class="kbd">Ctrl K</span></button>
+      <button id="theme-toggle" class="btn-ghost" type="button">Light</button>
+      <a class="btn-ghost" href="https://github.com/callumau/link_ping_prometheus" target="_blank" rel="noopener">GitHub</a>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside id="sidebar" class="sidebar" aria-label="Documentation navigation">
+      <div class="nav-group">
+        <div class="nav-group-title">Start Here</div>
+        <a class="nav-link" href="index.html">Overview</a>
+        <a class="nav-link active" href="getting-started.html">Setup Guide (Win / Linux / Mac)</a>
+        <a class="nav-link" href="alloy-and-grafana.html">Grafana Alloy &amp; Dashboards</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">Operate &amp; Harden</div>
+        <a class="nav-link" href="operations.html">Updating &amp; Operations</a>
+        <a class="nav-link" href="security.html">Security &amp; Hardening</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">Deep Dive</div>
+        <a class="nav-link" href="architecture.html">Architecture, Wire &amp; PromQL</a>
+        <a class="nav-link" href="reference.html">CLI Flags &amp; Metrics Reference</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">Project</div>
+        <a class="nav-link" href="https://github.com/callumau/link_ping_prometheus/blob/main/THREAT-MODEL.md" target="_blank" rel="noopener">Threat Model ↗</a>
+        <a class="nav-link" href="https://github.com/callumau/link_ping_prometheus/blob/main/SECURITY.md" target="_blank" rel="noopener">Security Policy ↗</a>
+        <a class="nav-link" href="https://github.com/callumau/link_ping_prometheus/releases" target="_blank" rel="noopener">Releases ↗</a>
+      </div>
+    </aside>
+
+    <main class="content">
+      <p class="eyebrow">Step-by-Step Setup</p>
+      <h1>Setup Guide: Windows, Linux &amp; macOS</h1>
+      <p class="lead">
+        Pick your operating system once below — every tab on this page stays synchronised to your choice. Every command
+        is ready to copy and paste, accompanied by a clear explanation of <strong>what it does and why</strong>.
+      </p>
+
+      <div class="callout info">
+        <div class="callout-title">Which Setup Should I Pick?</div>
+        <ul>
+          <li><strong><a href="#p2p-udp">Point-to-Point UDP Link (Recommended)</a>:</strong> You control both ends (e.g. Sydney DC ↔ Melbourne DC, office ↔ cloud VPS). Gives true packet loss, HMAC auth, payload integrity, and Path MTU discovery.</li>
+          <li><strong><a href="#icmp-fallback">Agentless ICMP Fallback</a>:</strong> You cannot install an agent on the remote endpoint (ISP gateway, router, <code>1.1.1.1</code>). Gives continuous 500 ms probing without remote software.</li>
+          <li><strong><a href="#hybrid-setup">Hybrid (UDP + ICMP Together)</a>:</strong> Monitor your critical controlled links over authenticated UDP and your upstream routers/ISPs over ICMP from the exact same service.</li>
+        </ul>
+      </div>
+
+      <h2 id="install">1. Install &amp; Verify the Binary</h2>
+      <p>Download the latest release binary for your platform and cryptographically verify its SLSA provenance or Cosign-signed <code>checksums.txt</code> before running it.</p>
+
+      <div class="tabs" data-sync="os">
+        <div class="tab-bar" role="tablist">
+          <button class="tab-btn" type="button" role="tab" data-tab="windows">Windows</button>
+          <button class="tab-btn" type="button" role="tab" data-tab="linux">Linux</button>
+          <button class="tab-btn" type="button" role="tab" data-tab="macos">macOS</button>
+        </div>
+
+        <div class="tab-panel" data-tab="windows">
+          <p><strong>Option A — Native MSI Installer (Recommended for services):</strong></p>
+          <pre><code># Run in an elevated PowerShell prompt (Run as Administrator)
+$ErrorActionPreference = 'Stop'
+$tag = (Invoke-RestMethod "https://api.github.com/repos/callumau/link_ping_prometheus/releases/latest").tag_name
+$ver = $tag.TrimStart("v")
+$msi = "link_ping_prometheus_${ver}_windows_amd64.msi"
+Invoke-WebRequest "https://github.com/callumau/link_ping_prometheus/releases/download/$tag/$msi" -OutFile $msi
+
+# Verify SLSA build provenance with GitHub CLI (fail closed before installing)
+gh attestation verify $msi --repo callumau/link_ping_prometheus
+if ($LASTEXITCODE -ne 0) { throw "SLSA attestation verification failed (exit $LASTEXITCODE)" }
+
+# Install the hardened Windows Service (starts immediately in localhost /probe mode)
+Start-Process msiexec.exe -Wait -ArgumentList "/i `"$PWD\$msi`" /qn"
+
+# Confirm the service is running
+Get-Service link_ping_prometheus</code></pre>
+          <div class="why-box">
+            <strong>What this runs &amp; why:</strong>
+            <ul>
+              <li>Queries GitHub's latest release tag, downloads the native WiX MSI installer, and verifies its SLSA provenance with <code>gh attestation verify</code> (failing closed if verification does not exit 0).</li>
+              <li><code>msiexec /i ... /qn</code> installs the binary to <code>C:\Program Files\link_ping_prometheus\</code>, locks down <code>C:\ProgramData\link_ping_prometheus\logs\</code> to <code>SYSTEM</code> + <code>Administrators</code>, registers a delayed-auto-start SCM service depending on <code>Tcpip</code> + <code>W32Time</code> (NTP sync), and configures automatic 5 s restart on failure.</li>
+              <li>By default it binds metrics strictly to <code>127.0.0.1:2112</code> so nothing is exposed on the network until you explicitly configure it.</li>
+            </ul>
+          </div>
+
+          <p><strong>Option B — Portable <code>.zip</code> Binary (Quick testing or custom installs):</strong></p>
+          <pre><code>$ErrorActionPreference = 'Stop'
+$tag = (Invoke-RestMethod "https://api.github.com/repos/callumau/link_ping_prometheus/releases/latest").tag_name
+$zip = "link_ping_prometheus_Windows_x86_64.zip"
+Invoke-WebRequest "https://github.com/callumau/link_ping_prometheus/releases/download/$tag/$zip" -OutFile $zip
+Invoke-WebRequest "https://github.com/callumau/link_ping_prometheus/releases/download/$tag/checksums.txt" -OutFile checksums.txt
+Invoke-WebRequest "https://github.com/callumau/link_ping_prometheus/releases/download/$tag/checksums.txt.sigstore.json" -OutFile checksums.txt.sigstore.json
+
+# Verify Cosign signature on checksums.txt, then check SHA-256 of the zip (fail closed)
+cosign verify-blob --bundle checksums.txt.sigstore.json `
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com `
+  --certificate-identity "https://github.com/callumau/link_ping_prometheus/.github/workflows/release.yml@refs/tags/$tag" `
+  checksums.txt
+if ($LASTEXITCODE -ne 0) { throw "Cosign verification failed (exit $LASTEXITCODE)" }
+
+$expected = (Select-String -Path checksums.txt -Pattern "\s+$zip$").Line.Split()[0]
+$actual   = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+if ($actual -ne $expected) { throw "Checksum mismatch! expected=$expected actual=$actual" }
+Write-Host "Signature + Checksum OK: $actual"
+
+Expand-Archive -Path $zip -DestinationPath .\link_ping -Force
+.\link_ping\link_ping_prometheus.exe -h</code></pre>
+          <div class="why-box">
+            <strong>What this runs &amp; why:</strong> Verifies the keyless Sigstore signature on <code>checksums.txt</code> with <code>cosign</code> and then confirms the zip's SHA-256 digest before extracting, preventing tampered downloads from executing.
+          </div>
+        </div>
+
+        <div class="tab-panel" data-tab="linux">
+          <pre><code>set -euo pipefail
+
+# Detect architecture (x86_64 or arm64) and download latest release + checksums + Sigstore bundle
+ARCH=$(uname -m | sed 's/aarch64/arm64/')
+TAG=$(curl -fsSL https://api.github.com/repos/callumau/link_ping_prometheus/releases/latest \
+  | grep -m1 '"tag_name":' | cut -d'"' -f4)
+TAR="link_ping_prometheus_Linux_${ARCH}.tar.gz"
+
+curl -fsSLO "https://github.com/callumau/link_ping_prometheus/releases/download/${TAG}/${TAR}"
+curl -fsSLO "https://github.com/callumau/link_ping_prometheus/releases/download/${TAG}/checksums.txt"
+curl -fsSLO "https://github.com/callumau/link_ping_prometheus/releases/download/${TAG}/checksums.txt.sigstore.json"
+
+# Verify Cosign signature on checksums.txt + SHA-256 before extracting (fail closed)
+command -v cosign &gt;/dev/null 2&gt;&amp;1 || { echo "cosign is required to verify checksums.txt" &gt;&amp;2; exit 1; }
+cosign verify-blob --bundle checksums.txt.sigstore.json \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity "https://github.com/callumau/link_ping_prometheus/.github/workflows/release.yml@refs/tags/${TAG}" \
+  checksums.txt
+sha256sum --check --ignore-missing checksums.txt
+
+# Extract and install into /usr/local/bin
+tar -xzf "${TAR}" link_ping_prometheus
+sudo install -m 0755 link_ping_prometheus /usr/local/bin/link_ping_prometheus
+rm -f "${TAR}" checksums.txt checksums.txt.sigstore.json link_ping_prometheus
+
+# Verify installation
+/usr/local/bin/link_ping_prometheus -h 2>&1 | head -n 10</code></pre>
+          <div class="why-box">
+            <strong>What this runs &amp; why:</strong>
+            <ul>
+              <li>Detects whether your server is <code>x86_64</code> or <code>arm64</code> and fetches the matching static binary (<code>CGO_ENABLED=0</code> — zero glibc or shared-library dependencies).</li>
+              <li><code>cosign verify-blob</code> proves <code>checksums.txt</code> was signed by this repo's release workflow, and <code>sha256sum --check --ignore-missing</code> confirms the downloaded archive matches it (failing closed under <code>set -euo pipefail</code>).</li>
+              <li><code>sudo install -m 0755</code> places the executable in <code>/usr/local/bin</code> owned by <code>root</code> so non-root users can execute it but never tamper with it.</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="tab-panel" data-tab="macos">
+          <pre><code>set -euo pipefail
+
+# Detect Apple Silicon (arm64) or Intel (x86_64)
+ARCH=$(uname -m)
+TAG=$(curl -fsSL https://api.github.com/repos/callumau/link_ping_prometheus/releases/latest \
+  | grep -m1 '"tag_name":' | cut -d'"' -f4)
+TAR="link_ping_prometheus_Darwin_${ARCH}.tar.gz"
+
+curl -fsSLO "https://github.com/callumau/link_ping_prometheus/releases/download/${TAG}/${TAR}"
+curl -fsSLO "https://github.com/callumau/link_ping_prometheus/releases/download/${TAG}/checksums.txt"
+curl -fsSLO "https://github.com/callumau/link_ping_prometheus/releases/download/${TAG}/checksums.txt.sigstore.json"
+
+# Verify Cosign signature + SHA-256 checksum (fail closed)
+command -v cosign &gt;/dev/null 2&gt;&amp;1 || { echo "cosign is required (brew install cosign)" &gt;&amp;2; exit 1; }
+cosign verify-blob --bundle checksums.txt.sigstore.json \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity "https://github.com/callumau/link_ping_prometheus/.github/workflows/release.yml@refs/tags/${TAG}" \
+  checksums.txt
+shasum -a 256 -c checksums.txt --ignore-missing
+
+# Extract and install into /usr/local/bin
+tar -xzf "${TAR}" link_ping_prometheus
+sudo mkdir -p /usr/local/bin
+sudo install -m 0755 link_ping_prometheus /usr/local/bin/link_ping_prometheus
+rm -f "${TAR}" checksums.txt checksums.txt.sigstore.json link_ping_prometheus
+
+/usr/local/bin/link_ping_prometheus -h 2>&1 | head -n 10</code></pre>
+          <div class="why-box">
+            <strong>What this runs &amp; why:</strong>
+            <ul>
+              <li>Fetches the native macOS binary (Apple Silicon <code>arm64</code> or Intel <code>x86_64</code>), verifies <code>checksums.txt</code> with Cosign, and checks the tarball SHA-256 with macOS's built-in <code>shasum</code> before extracting.</li>
+              <li>macOS natively allows unprivileged <code>SOCK_DGRAM</code> ICMP sockets, so both UDP echo and ICMP probing run without root privileges!</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <h2 id="p2p-udp">2. Setup a Basic Point-to-Point UDP Link (Recommended)</h2>
+      <p>
+        A Point-to-Point link consists of two hosts: <strong>Node A (Echo Server)</strong> listening on UDP port
+        <code>4000</code> and <strong>Node B (Prober Client)</strong> sending 500 ms UDP probes to Node A.
+        Both share a strong 32-byte HMAC secret so off-path spoofers can never reflect traffic or poison your metrics.
+      </p>
+
+      <div class="callout warn">
+        <div class="callout-title">Clock Synchronisation Required for HMAC</div>
+        <p>
+          With <code>LINK_PING_ECHO_SECRET</code> set, the echo server enforces a <strong>±30 second replay window</strong>.
+          Ensure both Node A and Node B have NTP enabled (<code>systemd-timesyncd</code> / <code>chrony</code> on Linux,
+          <code>W32Time</code> on Windows, or System Settings Time Sync on macOS).
+        </p>
+      </div>
+
+      <h3>Step 2.1 — Generate a Shared HMAC Secret</h3>
+      <div class="tabs" data-sync="os">
+        <div class="tab-bar" role="tablist">
+          <button class="tab-btn" type="button" role="tab" data-tab="windows">Windows</button>
+          <button class="tab-btn" type="button" role="tab" data-tab="linux">Linux</button>
+          <button class="tab-btn" type="button" role="tab" data-tab="macos">macOS</button>
+        </div>
+        <div class="tab-panel" data-tab="windows">
+          <pre><code># Generates a cryptographically secure 32-byte hex secret (64 chars)
+$bytes = New-Object byte[] 32
+[System.Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
+($bytes | ForEach-Object { $_.ToString("x2") }) -join ""</code></pre>
+          <div class="why-box">
+            <strong>What this runs &amp; why:</strong> Uses Windows' CSPRNG (<code>RandomNumberGenerator</code>) to create a high-entropy 256-bit shared key. Keep this secret in your password manager and deliver it only via protected environment variables — never as a CLI flag.
+          </div>
+        </div>
+        <div class="tab-panel" data-tab="linux">
+          <pre><code>openssl rand -hex 32</code></pre>
+          <div class="why-box">
+            <strong>What this runs &amp; why:</strong> Generates 32 random bytes (64 hex characters) for <code>LINK_PING_ECHO_SECRET</code>. Both ends must use this exact value to authenticate every UDP probe with full-frame HMAC-SHA256.
+          </div>
+        </div>
+        <div class="tab-panel" data-tab="macos">
+          <pre><code>openssl rand -hex 32</code></pre>
+          <div class="why-box">
+            <strong>What this runs &amp; why:</strong> Generates 32 random bytes (64 hex characters) for <code>LINK_PING_ECHO_SECRET</code> using macOS's built-in OpenSSL/LibreSSL.
+          </div>
+        </div>
+      </div>
+
+      <h3>Step 2.2 — Configure Node A (Echo Reflector Server)</h3>
+      <p>Replace <code>198.51.100.11</code> with Node B's IP address (or CIDR) and <code>&lt;YOUR_SECRET&gt;</code> with the key from Step 2.1.</p>
+
+      <div class="tabs" data-sync="os">
+        <div class="tab-bar" role="tablist">
+          <button class="tab-btn" type="button" role="tab" data-tab="windows">Windows</button>
+          <button class="tab-btn" type="button" role="tab" data-tab="linux">Linux</button>
+          <button class="tab-btn" type="button" role="tab" data-tab="macos">macOS</button>
+        </div>
+        <div class="tab-panel" data-tab="windows">
+          <pre><code># 1. Open UDP/4000 ONLY from Node B's IP in Windows Defender Firewall
+New-NetFirewallRule -DisplayName "Link Monitor UDP Echo" `
+  -Direction Inbound -Protocol UDP -LocalPort 4000 `
+  -RemoteAddress 198.51.100.11 -Action Allow
+
+# 2. Install/reconfigure the service in server mode (elevated PowerShell)
+$exe = "C:\Program Files\link_ping_prometheus\link_ping_prometheus.exe"
+$log = "C:\ProgramData\link_ping_prometheus\logs\service.log"
+New-Item -ItemType Directory -Force (Split-Path $log) | Out-Null
+&amp; $exe -mode=server -listen=:4000 -allow=198.51.100.11 -source=node-a `
+  -metrics=127.0.0.1:2112 -log-file="$log" -svc=install
+
+# 3. Lock down the service registry key &amp; store the HMAC secret securely
+$k = 'HKLM:\SYSTEM\CurrentControlSet\Services\link_ping_prometheus'
+$acl = Get-Acl -LiteralPath $k
+$acl.SetSecurityDescriptorSddlForm('D:P(A;CI;KA;;;SY)(A;CI;KA;;;BA)(A;;KA;;;SY)(A;;KA;;;BA)')
+Set-Acl -LiteralPath $k -AclObject $acl
+Set-ItemProperty -Path $k -Name Environment -Type MultiString -Value @(
+  'LINK_PING_ECHO_SECRET=&lt;YOUR_SECRET&gt;'
+)
+
+# 4. Start and verify
+Start-Service link_ping_prometheus
+Invoke-WebRequest http://127.0.0.1:2112/healthz -UseBasicParsing</code></pre>
+          <div class="why-box">
+            <strong>What this runs &amp; why:</strong>
+            <ul>
+              <li>Restricts inbound UDP/4000 in Windows Firewall strictly to Node B's IP.</li>
+              <li><code>-allow=198.51.100.11</code> configures the binary's own fail-closed allowlist (the server refuses to start without it).</li>
+              <li>Sets a protected DACL (<code>SYSTEM</code> + <code>Administrators</code> only) on the service registry key <em>before</em> writing the SCM <code>Environment</code> <code>MultiString</code> value so ordinary local users cannot read your HMAC secret.</li>
+            </ul>
+          </div>
+        </div>
+        <div class="tab-panel" data-tab="linux">
+          <pre><code># 1. Fetch the hardened systemd unit
+sudo curl -fsSL https://raw.githubusercontent.com/callumau/link_ping_prometheus/main/installer/linux/link_ping_prometheus.service \
+  -o /etc/systemd/system/link_ping_prometheus.service
+
+# 2. Write flags + secret into a root-only (0600) environment file
+sudo tee /etc/link_ping_prometheus.env &gt;/dev/null &lt;&lt;'EOF'
+OPTIONS="-mode=server -listen=:4000 -allow=198.51.100.11 -source=node-a -metrics=127.0.0.1:2112"
+LINK_PING_ECHO_SECRET=&lt;YOUR_SECRET&gt;
+EOF
+sudo chmod 600 /etc/link_ping_prometheus.env
+
+# 3. Allow UDP/4000 from Node B (ufw example — adapt if using firewalld/nftables)
+sudo ufw allow from 198.51.100.11 to any port 4000 proto udp
+
+# 4. Enable, start, and verify
+sudo systemctl daemon-reload
+sudo systemctl enable --now link_ping_prometheus
+sudo systemctl status link_ping_prometheus --no-pager
+curl -s http://127.0.0.1:2112/healthz</code></pre>
+          <div class="why-box">
+            <strong>What this runs &amp; why:</strong>
+            <ul>
+              <li>The systemd unit runs unprivileged as <code>nobody</code> with <code>NoNewPrivileges</code>, <code>ProtectSystem=strict</code>, <code>CapabilityBoundingSet=</code> (zero Linux capabilities), and orders after <code>time-sync.target</code>.</li>
+              <li><code>chmod 600 /etc/link_ping_prometheus.env</code> ensures systemd reads <code>LINK_PING_ECHO_SECRET</code> as root without exposing it in <code>ps aux</code> or to local users.</li>
+            </ul>
+          </div>
+        </div>
+        <div class="tab-panel" data-tab="macos">
+          <pre><code># Quick foreground run on macOS (press Ctrl+C to stop)
+export LINK_PING_ECHO_SECRET="&lt;YOUR_SECRET&gt;"
+/usr/local/bin/link_ping_prometheus \
+  -mode=server -listen=:4000 -allow=198.51.100.11 \
+  -source=node-a -metrics=127.0.0.1:2112</code></pre>
+          <div class="why-box">
+            <strong>What this runs &amp; why:</strong> Starts the UDP echo server in the foreground listening on UDP port <code>4000</code>, accepting only authenticated probes from <code>198.51.100.11</code>, with metrics exposed locally on <code>127.0.0.1:2112</code>. See <a href="#macos-launchd">Running as a macOS LaunchDaemon</a> below for persistent background operation.
+          </div>
+        </div>
+      </div>
+
+      <h3>Step 2.3 — Configure Node B (Prober Client)</h3>
+      <p>Replace <code>198.51.100.10:4000</code> with Node A's IP and port, and use the exact same <code>&lt;YOUR_SECRET&gt;</code>.</p>
+
+      <div class="tabs" data-sync="os">
+        <div class="tab-bar" role="tablist">
+          <button class="tab-btn" type="button" role="tab" data-tab="windows">Windows</button>
+          <button class="tab-btn" type="button" role="tab" data-tab="linux">Linux</button>
+          <button class="tab-btn" type="button" role="tab" data-tab="macos">macOS</button>
+        </div>
+        <div class="tab-panel" data-tab="windows">
+          <pre><code># Reconfigure/install in client mode probing Node A (+ optional -payload=128 for corruption detection)
+$exe = "C:\Program Files\link_ping_prometheus\link_ping_prometheus.exe"
+$log = "C:\ProgramData\link_ping_prometheus\logs\service.log"
+&amp; $exe -mode=client -target=198.51.100.10:4000 -source=node-b -payload=128 `
+  -metrics=127.0.0.1:2112 -log-file="$log" -svc=install
+
+# Store matching HMAC secret on the protected service key
+$k = 'HKLM:\SYSTEM\CurrentControlSet\Services\link_ping_prometheus'
+$acl = Get-Acl -LiteralPath $k
+$acl.SetSecurityDescriptorSddlForm('D:P(A;CI;KA;;;SY)(A;CI;KA;;;BA)(A;;KA;;;SY)(A;;KA;;;BA)')
+Set-Acl -LiteralPath $k -AclObject $acl
+Set-ItemProperty -Path $k -Name Environment -Type MultiString -Value @(
+  'LINK_PING_ECHO_SECRET=&lt;YOUR_SECRET&gt;'
+)
+
+Start-Service link_ping_prometheus
+
+# Verify link_up == 1 and live RTT metrics after 2 seconds
+Start-Sleep -Seconds 2
+(Invoke-WebRequest http://127.0.0.1:2112/metrics -UseBasicParsing).Content -split "`n" | Select-String '^link_(up|probes_sent|path_mtu)'</code></pre>
+          <div class="why-box">
+            <strong>What this runs &amp; why:</strong>
+            <ul>
+              <li><code>-target=198.51.100.10:4000</code> probes Node A every <code>500ms</code> with RFC 6298 adaptive RTO and runs periodic DF-bit Path MTU discovery every 5 minutes.</li>
+              <li><code>-payload=128</code> appends 128 deterministic pattern bytes protected by full-frame HMAC-SHA256 so silent bit-flips on bad optics/NICs are detected separately from packet loss.</li>
+            </ul>
+          </div>
+        </div>
+        <div class="tab-panel" data-tab="linux">
+          <pre><code>sudo tee /etc/link_ping_prometheus.env &gt;/dev/null &lt;&lt;'EOF'
+OPTIONS="-mode=client -target=198.51.100.10:4000 -source=node-b -payload=128 -metrics=127.0.0.1:2112"
+LINK_PING_ECHO_SECRET=&lt;YOUR_SECRET&gt;
+EOF
+sudo chmod 600 /etc/link_ping_prometheus.env
+sudo systemctl enable --now link_ping_prometheus
+
+# Verify probes are succeeding (link_up should read 1)
+sleep 2
+curl -s http://127.0.0.1:2112/metrics | grep -E '^link_(up|probes_sent|path_mtu|rtt_srtt)'</code></pre>
+          <div class="why-box">
+            <strong>What this runs &amp; why:</strong> Starts probing Node A continuously over UDP with full-frame HMAC-SHA256 and 128-byte payload validation. Checking <code>/metrics</code> confirms <code>link_up 1</code>, rising <code>link_probes_sent_total</code>, and a live <code>link_path_mtu_bytes</code> value.
+          </div>
+        </div>
+        <div class="tab-panel" data-tab="macos">
+          <pre><code>export LINK_PING_ECHO_SECRET="&lt;YOUR_SECRET&gt;"
+/usr/local/bin/link_ping_prometheus \
+  -mode=client -target=198.51.100.10:4000 -source=node-b -payload=128 \
+  -metrics=127.0.0.1:2112 &amp;
+
+sleep 2
+curl -s http://127.0.0.1:2112/metrics | grep -E '^link_(up|probes_sent|rtt_srtt)'</code></pre>
+          <div class="why-box">
+            <strong>What this runs &amp; why:</strong> Probes Node A over UDP from your Mac with HMAC authentication and immediately verifies live Prometheus metrics on <code>127.0.0.1:2112</code>.
+          </div>
+        </div>
+      </div>
+
+      <h2 id="icmp-fallback">3. Setup Agentless ICMP Monitoring (Fallback Mode)</h2>
+      <p>
+        When you cannot run an echo server on the far end — such as your ISP gateway, core routers, firewalls, or
+        external anycast DNS (<code>1.1.1.1</code>, <code>8.8.8.8</code>, <code>9.9.9.9</code>) — use
+        <strong>continuous ICMP mode</strong>. Unlike <code>blackbox_exporter</code>, each scraped target maintains a
+        real 500 ms background probe loop and automatically stops after 5 minutes with no scrapes.
+      </p>
+
+      <div class="tabs" data-sync="os">
+        <div class="tab-bar" role="tablist">
+          <button class="tab-btn" type="button" role="tab" data-tab="windows">Windows</button>
+          <button class="tab-btn" type="button" role="tab" data-tab="linux">Linux</button>
+          <button class="tab-btn" type="button" role="tab" data-tab="macos">macOS</button>
+        </div>
+
+        <div class="tab-panel" data-tab="windows">
+          <pre><code># If you installed the MSI in Step 1, -mode=probe is ALREADY running on 127.0.0.1:2112!
+# Test continuous ICMP probing right now:
+(Invoke-WebRequest 'http://127.0.0.1:2112/probe?target=1.1.1.1&amp;protocol=icmp&amp;name=cloudflare-dns' -UseBasicParsing).Content
+
+# Or run standalone in a console without installing a service:
+.\link_ping_prometheus.exe -mode=probe -metrics=127.0.0.1:2112</code></pre>
+          <div class="why-box">
+            <strong>What this runs &amp; why:</strong> Windows ICMP uses Microsoft's native <code>iphlpapi.dll</code> (<code>IcmpSendEcho2</code> / <code>Icmp6SendEcho2</code>) — it requires <strong>no raw sockets and no Administrator privileges</strong> to send pings. The first <code>/probe</code> request waits up to <code>1s</code> (<code>-probe-warmup</code>) for an initial echo so your first scrape already reports <code>link_up 1</code>.
+          </div>
+        </div>
+
+        <div class="tab-panel" data-tab="linux">
+          <pre><code># 1. Check whether unprivileged ping sockets are enabled for your user/nobody
+cat /proc/sys/net/ipv4/ping_group_range
+
+# If the range does not include your GID (e.g. it shows "1 0"), enable unprivileged ICMP persistently:
+echo "net.ipv4.ping_group_range = 0 2147483647" | sudo tee /etc/sysctl.d/99-link-ping-icmp.conf
+sudo sysctl --system
+
+# 2. Configure systemd for localhost-only /probe mode (restrict targets with -probe-allow on shared hosts)
+sudo tee /etc/link_ping_prometheus.env &gt;/dev/null &lt;&lt;'EOF'
+OPTIONS="-mode=probe -metrics=127.0.0.1:2112 -source=office-gw"
+EOF
+sudo chmod 600 /etc/link_ping_prometheus.env
+sudo systemctl restart link_ping_prometheus
+
+# 3. Test an immediate continuous ICMP scrape
+curl -s 'http://127.0.0.1:2112/probe?target=1.1.1.1&amp;protocol=icmp&amp;name=cloudflare-dns' | grep -E '^link_(up|target_info|rtt_srtt)'</code></pre>
+          <div class="why-box">
+            <strong>What this runs &amp; why:</strong>
+            <ul>
+              <li><code>net.ipv4.ping_group_range = 0 2147483647</code> lets the unprivileged <code>nobody</code> service open kernel-filtered <code>SOCK_DGRAM</code> ICMP sockets with <strong>zero root privileges and zero <code>CAP_NET_RAW</code> capability</strong>.</li>
+              <li><code>/probe?target=1.1.1.1&amp;protocol=icmp&amp;name=cloudflare-dns</code> starts a 500 ms ICMP loop and returns isolated Prometheus metrics for just that target.</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="tab-panel" data-tab="macos">
+          <pre><code># Start in localhost-only /probe mode (unprivileged SOCK_DGRAM ICMP works natively on macOS!)
+/usr/local/bin/link_ping_prometheus -mode=probe -metrics=127.0.0.1:2112 -source=mac-office &amp;
+
+# Test continuous ICMP probing against 1.1.1.1
+sleep 1
+curl -s 'http://127.0.0.1:2112/probe?target=1.1.1.1&amp;protocol=icmp&amp;name=cloudflare-dns' | grep -E '^link_(up|target_info|rtt_srtt)'</code></pre>
+          <div class="why-box">
+            <strong>What this runs &amp; why:</strong> On macOS, <code>link_ping_prometheus</code> opens native unprivileged <code>SOCK_DGRAM</code> ICMP/ICMPv6 sockets — no <code>sudo</code> or sysctl changes are required.
+          </div>
+        </div>
+      </div>
+
+      <h2 id="hybrid-setup">4. Best-Practice Hybrid Setup (P2P UDP + ICMP Fallback Together)</h2>
+      <p>
+        In real production environments, you typically run <strong>one agent per site</strong> that monitors your
+        critical site-to-site links over authenticated <strong>P2P UDP</strong> AND monitors upstream ISP gateways /
+        external routers over <strong>ICMP</strong> via a single <code>targets.json</code> file (plus optional
+        <code>-probe-endpoint</code> for Alloy-driven dynamic ICMP targets).
+      </p>
+
+      <pre><code>[
+  {
+    "name": "mel-dc-01",
+    "address": "198.51.100.11:4000",
+    "protocol": "udp"
+  },
+  {
+    "name": "sin-pop-01",
+    "address": "203.0.113.20:4000",
+    "protocol": "udp",
+    "interval": "500ms",
+    "timeout": "1s"
+  },
+  {
+    "name": "isp-gateway",
+    "address": "192.0.2.1",
+    "protocol": "icmp",
+    "interval": "1s",
+    "timeout": "2s"
+  },
+  {
+    "name": "cloudflare-dns",
+    "address": "1.1.1.1",
+    "protocol": "icmp",
+    "interval": "1s",
+    "timeout": "2s"
+  }
+]</code></pre>
+      <div class="why-box">
+        <strong>Why this works so well:</strong>
+        <ul>
+          <li><code>protocol: "udp"</code> targets automatically use <code>LINK_PING_ECHO_SECRET</code> (HMAC-SHA256), <code>-payload</code> integrity checks, and DF-bit <code>-mtu-sweep</code>.</li>
+          <li><code>protocol: "icmp"</code> targets use <code>1s</code> intervals (staying well under router ICMP rate-limiters/CoPP) and cleanly omit ports.</li>
+          <li>Add <code>-targets-reload-interval=30s</code> (or send <code>SIGHUP</code> on Linux/macOS) to add or remove links with zero downtime.</li>
+        </ul>
+      </div>
+
+      <h2 id="macos-launchd">5. Persistent macOS LaunchDaemon (Optional)</h2>
+      <p>To keep <code>link_ping_prometheus</code> running across reboots on a Mac mini / macOS monitoring host:</p>
+      <pre><code>sudo mkdir -p /usr/local/etc/link_ping_prometheus /var/log/link_ping_prometheus
+
+sudo tee /Library/LaunchDaemons/io.prometheus.link-ping-prometheus.plist &gt;/dev/null &lt;&lt;'EOF'
+&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"&gt;
+&lt;plist version="1.0"&gt;
+&lt;dict&gt;
+  &lt;key&gt;Label&lt;/key&gt;
+  &lt;string&gt;io.prometheus.link-ping-prometheus&lt;/string&gt;
+  &lt;key&gt;ProgramArguments&lt;/key&gt;
+  &lt;array&gt;
+    &lt;string&gt;/usr/local/bin/link_ping_prometheus&lt;/string&gt;
+    &lt;string&gt;-mode=probe&lt;/string&gt;
+    &lt;string&gt;-metrics=127.0.0.1:2112&lt;/string&gt;
+    &lt;string&gt;-log-file=/var/log/link_ping_prometheus/service.log&lt;/string&gt;
+  &lt;/array&gt;
+  &lt;key&gt;UserName&lt;/key&gt;
+  &lt;string&gt;_nobody&lt;/string&gt;
+  &lt;key&gt;RunAtLoad&lt;/key&gt;&lt;true/&gt;
+  &lt;key&gt;KeepAlive&lt;/key&gt;&lt;true/&gt;
+&lt;/dict&gt;
+&lt;/plist&gt;
+EOF
+
+sudo chown _nobody /var/log/link_ping_prometheus
+sudo chmod 644 /Library/LaunchDaemons/io.prometheus.link-ping-prometheus.plist
+sudo launchctl bootstrap system /Library/LaunchDaemons/io.prometheus.link-ping-prometheus.plist
+curl -s http://127.0.0.1:2112/healthz</code></pre>
+      <div class="why-box">
+        <strong>What this runs &amp; why:</strong> Installs a macOS LaunchDaemon running unprivileged as <code>_nobody</code> that starts automatically at boot, restarts automatically if killed (<code>KeepAlive</code>), and logs with built-in size rotation to <code>/var/log/link_ping_prometheus/service.log</code>. If you add an HMAC secret via <code>EnvironmentVariables</code> in the plist, set <code>sudo chmod 600</code> on the plist so only <code>root</code> can read it.
+      </div>
+
+      <nav class="page-nav" aria-label="Page navigation">
+        <a href="index.html">
+          <span class="dir">← Previous</span>
+          <span class="title">Overview</span>
+        </a>
+        <a class="next" href="alloy-and-grafana.html">
+          <span class="dir">Next →</span>
+          <span class="title">Grafana Alloy &amp; Dashboards</span>
+        </a>
+      </nav>
+    </main>
+
+    <aside class="toc" aria-label="On this page">
+      <div class="toc-title">On this page</div>
+      <a href="#install">1. Install &amp; Verify</a>
+      <a href="#p2p-udp">2. Point-to-Point UDP</a>
+      <a href="#icmp-fallback">3. ICMP Fallback</a>
+      <a href="#hybrid-setup">4. Hybrid UDP + ICMP</a>
+      <a href="#macos-launchd">5. macOS LaunchDaemon</a>
+    </aside>
+  </div>
+  <script src="assets/docs.js"></script>
+</body>
+</html>

@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Link Monitor Documentation — Continuous UDP &amp; ICMP Link Prober for Prometheus</title>
+  <meta name="description" content="Operator documentation for link_ping_prometheus: lightweight, hardened point-to-point UDP and agentless ICMP link monitoring for Prometheus and Grafana.">
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div style="display:flex;align-items:center;gap:10px;">
+      <button id="menu-toggle" class="btn-ghost menu-toggle" type="button" aria-label="Toggle navigation">Menu</button>
+      <a class="brand" href="index.html">
+        <span class="brand-mark">LP</span>
+        <span>Link Monitor Docs</span>
+      </a>
+      <span class="version-pill">v0.10.x</span>
+    </div>
+    <div class="topbar-actions">
+      <button id="search-trigger" class="btn-ghost" type="button">Search <span class="kbd">Ctrl K</span></button>
+      <button id="theme-toggle" class="btn-ghost" type="button">Light</button>
+      <a class="btn-ghost" href="https://github.com/callumau/link_ping_prometheus" target="_blank" rel="noopener">GitHub</a>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside id="sidebar" class="sidebar" aria-label="Documentation navigation">
+      <div class="nav-group">
+        <div class="nav-group-title">Start Here</div>
+        <a class="nav-link active" href="index.html">Overview</a>
+        <a class="nav-link" href="getting-started.html">Setup Guide (Win / Linux / Mac)</a>
+        <a class="nav-link" href="alloy-and-grafana.html">Grafana Alloy &amp; Dashboards</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">Operate &amp; Harden</div>
+        <a class="nav-link" href="operations.html">Updating &amp; Operations</a>
+        <a class="nav-link" href="security.html">Security &amp; Hardening</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">Deep Dive</div>
+        <a class="nav-link" href="architecture.html">Architecture, Wire &amp; PromQL</a>
+        <a class="nav-link" href="reference.html">CLI Flags &amp; Metrics Reference</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">Project</div>
+        <a class="nav-link" href="https://github.com/callumau/link_ping_prometheus/blob/main/THREAT-MODEL.md" target="_blank" rel="noopener">Threat Model ↗</a>
+        <a class="nav-link" href="https://github.com/callumau/link_ping_prometheus/blob/main/SECURITY.md" target="_blank" rel="noopener">Security Policy ↗</a>
+        <a class="nav-link" href="https://github.com/callumau/link_ping_prometheus/releases" target="_blank" rel="noopener">Releases ↗</a>
+      </div>
+    </aside>
+
+    <main class="content">
+      <p class="eyebrow">Operator Guide</p>
+      <h1>Link Monitor (<code>link_ping_prometheus</code>)</h1>
+      <p class="lead">
+        A single-binary, ultra-lightweight continuous <strong>UDP echo</strong> and <strong>ICMP</strong> link monitor
+        for <strong>Windows, Linux, and macOS</strong>. Built for network and infrastructure engineers who need
+        <strong>true packet loss</strong>, accurate latency percentiles, RFC 3550 jitter, and DF-bit path MTU
+        discovery over critical WAN, VPN, and datacentre links.
+      </p>
+
+      <div class="callout tip">
+        <div class="callout-title">Recommended Strategy: Point-to-Point UDP First, ICMP Fallback</div>
+        <p>
+          Always use <strong>Point-to-Point UDP Echo</strong> between hosts you control — it gives you HMAC-SHA256
+          authentication, payload corruption detection, DF-bit Path MTU discovery, and immune-to-CoPP accuracy. Fall
+          back to <strong>continuous ICMP</strong> for routers, ISP gateways, and public endpoints where you cannot
+          install a reflector. Both run simultaneously from the same binary.
+        </p>
+      </div>
+
+      <figure class="figure">
+        <img src="assets/screenshots/fleet-overview.png" alt="Grafana Fleet Overview dashboard showing active instances, separated P2P UDP links with Path MTU, and ICMP ping targets with status, latency, jitter, and packet loss">
+        <figcaption class="figure-caption">
+          <span>Bundled Grafana <strong>Fleet Overview</strong> dashboard (synthetic RFC 5737 demo fleet): separated P2P UDP and ICMP target tables, agent versions, Path MTU, and 1-click Link Detail drilldowns.</span>
+          <span>Click image to zoom</span>
+        </figcaption>
+      </figure>
+
+      <h2 id="explore">Explore the Guides</h2>
+      <div class="card-grid">
+        <a class="card" href="getting-started.html">
+          <div class="card-title">Setup Guide <span class="badge">Start</span></div>
+          <p>Copy-paste commands for <strong>Windows, Linux, and macOS</strong> with plain-English explanations of what each command runs and why — covering P2P UDP, ICMP fallback, and hybrid setups.</p>
+        </a>
+        <a class="card" href="alloy-and-grafana.html">
+          <div class="card-title">Grafana Alloy &amp; Dashboards <span class="badge green">Visuals</span></div>
+          <p>Configure Grafana Alloy to scrape <code>/metrics</code> and drive continuous ICMP via <code>/probe</code> (plus blackbox comparison), import the dashboards, and enable alert rules.</p>
+        </a>
+        <a class="card" href="operations.html">
+          <div class="card-title">Updating &amp; Operations <span class="badge">Day-2</span></div>
+          <p>Safe upgrade &amp; rollback commands with Cosign verification, zero-downtime HMAC secret rotation, hot-reloading <code>targets.json</code>, MTU sweeps, and troubleshooting.</p>
+        </a>
+        <a class="card" href="security.html">
+          <div class="card-title">Security &amp; Hardening <span class="badge amber">Defence</span></div>
+          <p>Fail-closed allowlists, full-frame HMAC-SHA256, ±30 s replay guard, <code>/probe</code> SSRF guardrails, filetrust DACL/symlink protection, and operator checklist.</p>
+        </a>
+        <a class="card" href="architecture.html">
+          <div class="card-title">Architecture &amp; PromQL <span class="badge purple">Internals</span></div>
+          <p>24/32-byte wire protocol, RFC 6298 adaptive RTO, monotonic RTT math, metrics balance invariant, and copy-paste PromQL queries.</p>
+        </a>
+        <a class="card" href="reference.html">
+          <div class="card-title">Flags &amp; Metrics Reference <span class="badge">Ref</span></div>
+          <p>Complete reference for all CLI flags, environment variables, Prometheus metrics, and <code>targets.json</code> schema.</p>
+        </a>
+      </div>
+
+      <h2 id="why-udp">Why UDP Echo Beats TCP &amp; <code>blackbox_exporter</code></h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Probe Transport</th>
+              <th>Best Used For</th>
+              <th>Accuracy &amp; Capabilities</th>
+              <th>Trade-offs</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Point-to-Point UDP Echo</strong><br><span class="badge green">Recommended</span></td>
+              <td>WAN links, VPN tunnels, site-to-site interconnects, cloud direct-connects between hosts you control</td>
+              <td><strong>Exact packet loss</strong> (zero OS retransmissions), monotonic RTT histogram, RFC 3550 jitter, HMAC-SHA256 auth, payload corruption checks, and DF-bit Path MTU discovery</td>
+              <td>Requires running the lightweight reflector (<code>-mode=server</code> or <code>-mode=both</code>) on the far end</td>
+            </tr>
+            <tr>
+              <td><strong>Continuous ICMP Ping</strong><br><span class="badge">Fallback</span></td>
+              <td>Routers, firewalls, ISP gateways, and public DNS/anycast targets where you cannot deploy an agent</td>
+              <td><strong>Agentless</strong>, true packet loss (no retransmissions), continuous 500 ms probing (catches micro-outages between scrapes), adaptive RFC 6298 RTO, unprivileged on Windows, Linux, and macOS</td>
+              <td>No cryptographic authentication; some routers rate-limit or deprioritise ICMP (Control Plane Policing); no Path MTU sweep</td>
+            </tr>
+            <tr>
+              <td><strong>Single-shot ICMP (<code>blackbox_exporter</code>)</strong></td>
+              <td>Basic up/down checks at scrape intervals</td>
+              <td>Simple single ping per scrape</td>
+              <td>Misses micro-outages between 30–60 s scrapes; binary 0/1 result with no true packet-loss ratio or jitter</td>
+            </tr>
+            <tr>
+              <td><strong>TCP / HTTP Probing</strong></td>
+              <td>Checking whether a web port (<code>:443</code>) accepts connections</td>
+              <td>Passes through strict ICMP filters as normal traffic</td>
+              <td><strong>Hides packet loss</strong> as RTT spikes because the OS TCP stack retransmits dropped SYN/ACK packets</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 id="design">Core Engineering Guarantees</h2>
+      <ul>
+        <li><strong>Minimal footprint &amp; dependencies:</strong> Single static Go binary with only two runtime dependencies (<code>prometheus/client_golang</code> and <code>golang.org/x/sys</code>), default <code>128 MiB</code> soft memory limit, and zero external runtimes.</li>
+        <li><strong>Fail-closed by default:</strong> The echo server refuses to start without an explicit IP/CIDR <code>-allow</code> list; metrics default to <code>127.0.0.1:2112</code>; Basic Auth refuses plaintext HTTP unless explicitly opted in; remote <code>/probe</code> requires Basic Auth, TLS, and <code>-probe-allow</code>.</li>
+        <li><strong>Monotonic RTT accounting:</strong> Round-trip time is computed purely from monotonic clocks (and QPC on Windows), never wall-clock subtraction — NTP steps or VM snapshot restores can never produce negative RTTs or stuck in-flight probes.</li>
+        <li><strong>Exact counter balance:</strong> Every probe sent resolves to exactly one bucket: <code>sent = rtt_count + timed_out + corrupted + inflight</code>. Local socket write errors and MTU sweep probes stay strictly outside the wire-loss denominator.</li>
+      </ul>
+
+      <nav class="page-nav" aria-label="Page navigation">
+        <div></div>
+        <a class="next" href="getting-started.html">
+          <span class="dir">Next →</span>
+          <span class="title">Setup Guide (Windows, Linux &amp; macOS)</span>
+        </a>
+      </nav>
+    </main>
+
+    <aside class="toc" aria-label="On this page">
+      <div class="toc-title">On this page</div>
+      <a href="#explore">Explore the Guides</a>
+      <a href="#why-udp">Why UDP Echo Wins</a>
+      <a href="#design">Core Guarantees</a>
+    </aside>
+  </div>
+  <script src="assets/docs.js"></script>
+</body>
+</html>

@@ -1,0 +1,40 @@
+# Cyber Security & Engineering Review Report
+
+**Scope:** Full-repository source-first security audit, dependency & memory footprint review, and CI/release pipeline audit of `link_ping_prometheus` (`main`, post-`v0.10.1`).  
+**Companion artefacts:** [THREAT-MODEL.md](../THREAT-MODEL.md), [SECURITY.md](../SECURITY.md), [docs/security.md](security.md).
+
+## 1. Executive Summary
+
+`link_ping_prometheus` already implements a strong fail-closed security foundation (mandatory server `-allow` list, full-frame HMAC-SHA256 authentication, ±30 s replay guard, duplicate-bounce guard, constant-time hashed Basic Auth, TLS hot-reload with file provenance checks, symlink/DACL hardening in `internal/filetrust`, and hardened Linux systemd / Windows SCM service definitions) with only **two** runtime external dependencies (`github.com/prometheus/client_golang` and `golang.org/x/sys`).
+
+This deep review uncovered **4 High**, **4 Medium**, and **2 Low** security, reliability, and supply-chain defects — concentrated primarily in the newly introduced v0.10 ICMP / `/probe` subsystem, the Windows/Linux mesh config-pull scripts, and the release MSI pipeline — along with concrete memory/allocation wins and real-world CI coverage gaps. All findings are remediated in this branch with regression tests.
+
+## 2. Confirmed Findings & Remediations
+
+| ID | Severity | Surface | Finding | Remediation Applied |
+| --- | --- | --- | --- | --- |
+| **F1** | **HIGH** | `internal/prober/icmp_windows.go` | Async `IcmpSendEcho2`/`Icmp6SendEcho2` waited with `windows.INFINITE` and ignored `Close()`, leaking goroutines, Win32 ICMP/Event handles, and buffers on unreachable IPv6/dropped replies; setup failures inside the background goroutine silently became fabricated packet loss instead of `link_probes_send_errors_total`. | Replaced `INFINITE` with bounded `WaitForMultipleObjects([ev, closeEv], false, timeoutMs)` cancelling `IcmpCloseHandle` on close/timeout without blocking `Close()`; moved handle/event creation synchronously into `Write()`. |
+| **F2** | **HIGH** | `internal/config/config.go`, `internal/prober/probe_manager.go` | `-probe-allow-remote` enforced Auth + TLS but did not require `-probe-allow`, allowing any authenticated remote scraper to probe arbitrary internal subnets/ports. Additionally, every `/probe` request ran DNS resolution before checking existing entries/capacity, and varying `?name=` allowed 256× amplification of one target. | Made `-probe-allow` mandatory whenever `-probe-allow-remote` is enabled; check existing pinned entries and capacity BEFORE DNS resolution; capped distinct `name` aliases per `(protocol, address)` at 4; reused `promhttp.Handler` per entry; switched idle TTL to monotonic elapsed time; fixed unconditional `statusName` cleanup on idle sweep. |
+| **F3** | **HIGH** | `deploy/mesh/pull-config.sh`, `deploy/mesh/pull-config.ps1` | Passing a non-existent temp path in shared `/tmp` or `C:\Windows\Temp` as `-c core.hooksPath=...` exposed the path in process command lines during network `git fetch`, creating a local privilege-escalation race for root/SYSTEM hook execution. Temp install paths also used predictable `$$`/`$PID`. | Pre-create an owner-only empty directory (`mktemp -d` under `umask 077` on Unix; on Windows, prefer the already-hardened `$Work` parent or apply atomic `DirectorySecurity` + `Set-Acl` and verify non-reparse, `SYSTEM`/`Administrators` ownership, and strict emptiness after `Set-Acl`), removed in `finally`, and use unpredictable exclusive temp files before atomic rename. |
+| **F4** | **HIGH** | `.github/workflows/release.yml` | `windows-msi` downloaded `*_Windows_x86_64.zip` from the GitHub Release and wrapped/attested it into an MSI without verifying `checksums.txt` or its Cosign signature; `sigstore/cosign-installer` had no pinned `cosign-release`. | Pinned `cosign-release` explicitly and added `checksums.txt` + `cosign verify-blob` + SHA-256 verification of the Windows zip before MSI extraction/attestation. |
+| **F5** | **MEDIUM** | `internal/httpserver/server.go`, `internal/httpserver/auth.go` | Shared 1-minute `ErrorLog` rate limiter let TLS handshake noise suppress recovered panics and accept errors. `clear(failMap)` at 1024 entries wiped active brute-force 429 buckets; username/password `ConstantTimeCompare` short-circuited on username mismatch. | Scoped the 1-minute throttle strictly to `"TLS handshake error"` lines so panics/accept errors always log immediately; pruned expired buckets / evicted oldest entry instead of `clear(failMap)`; removed Basic Auth short-circuit; added `X-Content-Type-Options: nosniff`. |
+| **F6** | **MEDIUM** | `deploy/ansible/tasks/guardrails.yml` | Default owned-flag regex omitted `log-file` and did not reject shell/PowerShell metacharacters (`` ` ``, `$`, `;`, `|`, `&`, `<`, `>`, `(`, `)`, quotes, backslashes) across templated flag variables (`link_ping_allow`, `link_ping_listen`, `link_ping_metrics_listen`, `link_ping_site_name`, `link_ping_extra_args`). | Added `log-file` to default owned flags, asserted rejection of whitespace and shell/PowerShell metacharacters/quotes across all templated flag variables, and added negative guardrail test cases to CI. |
+| **F7** | **MEDIUM** | `internal/service/manager_windows.go` | `-svc=uninstall` deleted the Windows service without stopping it first, leaving binaries locked in `MARKED_FOR_DELETE`. | Stop and poll for `svc.Stopped` before `s.Delete()` in `platformUninstallService`. |
+| **F8** | **MEDIUM** | `internal/prober/icmp_darwin.go` | macOS (`darwin`) returned `"icmp probing is only supported on linux and windows"`, blocking ICMP fallback on macOS despite native unprivileged `SOCK_DGRAM` ICMP support. | Implemented native unprivileged `SOCK_DGRAM` IPv4/IPv6 ICMP in `internal/prober/icmp_darwin.go` and added native `macos-latest` CI test execution. |
+| **F9** | **LOW** | `internal/prober/server_guard.go`, `server.go`, `mtu.go`, `go.mod` | `echoDupGuard` eagerly allocated a 65,536-slot map (~1.5 MB); `ServePacketConn` lacked an explicit empty-allowlist guard; MTU sweeps allocated fresh buffers per sweep; `go.mod` had untidy direct/indirect blocks. | Lazy-sized `echoDupGuard` map (1,024 initial); added fail-closed empty-allowlist guard to `ServePacketConn`; reused MTU sweep buffer across sweeps; tidied `go.mod` (adaptive `respCh` capacity deliberately stays at `maxPendingWindow` to preserve the zero-fabricated-loss invariant on high-SRTT links). |
+| **F10** | **LOW** | `grafana-dashboard.json`, `grafana-dashboard-detail.json` | Grafana 13.x `/apis/dashboard.grafana.app/v2/` rejected both dashboards with HTTP 422 because `spec.links[0]` omitted required v2 fields (`asDropdown`, `icon`, `tags`, `targetBlank`, `tooltip`). | Added the required v2 link fields to both dashboards and verified HTTP 201 import against Grafana 13.4.1. |
+
+## 3. Dependency & Footprint Audit
+
+The compiled production binary depends on only **two** external Go modules:
+
+- `github.com/prometheus/client_golang` — standard Prometheus registry, thread-safe collectors, and HTTP exposition/content negotiation.
+- `golang.org/x/sys` — OS-level socket options (DF bit, DSCP, unprivileged ICMP), Windows DACL inspection, and Windows SCM / Event Log integration.
+
+(`github.com/prometheus/client_model` and `github.com/prometheus/common` are test-only imports; `github.com/josephspurrier/goversioninfo` is a build-time `tool` directive for Windows PE version metadata and is never linked into the binary.)
+
+## 4. Residual Risks & Operational Guidance
+
+- **ICMP authentication:** ICMP echo has no cryptographic MAC; use Point-to-Point UDP with `LINK_PING_ECHO_SECRET` on all controlled links and reserve ICMP for agentless routers/gateways.
+- **Authenticode signing:** Windows binaries and MSI installers are verified via Cosign + GitHub SLSA build provenance (`gh attestation verify`); Authenticode signing remains opt-in (`WINDOWS_AUTHENTICODE=true`) pending SignPath Foundation / certificate onboarding.
+- **Shared multi-user `/probe` hosts:** Always pass `-probe-allow` on shared hosts even when `-metrics` binds `127.0.0.1:2112`.
