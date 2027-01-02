@@ -336,6 +336,7 @@
     { title: 'Point-to-Point UDP Link Setup', page: 'getting-started.html#p2p-udp', desc: 'Most accurate mode: echo server + client with HMAC-SHA256 secret, fail-closed -allow, and firewall commands.' },
     { title: 'Agentless ICMP Fallback & One-Liner Setup', page: 'getting-started.html#icmp-fallback', desc: 'Monitor routers, gateways, and ISPs with /probe, targets.json, or -target-protocol=icmp.' },
     { title: 'Combined Hybrid (UDP + ICMP) Setup', page: 'getting-started.html#hybrid-setup', desc: 'Run authenticated P2P UDP links and continuous ICMP fallback side by side on one lightweight binary.' },
+    { title: 'Verify Everything Works (Healthy Output Checklist)', page: 'getting-started.html#verify-checklist', desc: 'Check /healthz, /readyz, /status, /metrics, and /probe outputs to confirm link_up, Path MTU, and zero HMAC drops.' },
     { title: 'Grafana Alloy Setup (Scrape & ICMP)', page: 'alloy-and-grafana.html', desc: 'Install and configure Grafana Alloy on Windows, Linux, and macOS to scrape /metrics, drive /probe ICMP, or compare blackbox ICMP.' },
     { title: 'Grafana Dashboards Tour & Screenshots', page: 'alloy-and-grafana.html#dashboards', desc: 'Annotated Fleet Overview and Link Detail (UDP + ICMP) dashboards, import steps, and alert rules.' },
     { title: 'Prometheus Alert Rules', page: 'alloy-and-grafana.html#alerts', desc: 'Load rules/link-monitor.yml for LinkDown, HighPacketLoss, PathMtuDropped, clock skew, and dead-source alerts.' },

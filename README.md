@@ -4,37 +4,45 @@ Continuous UDP and ICMP link monitor for Prometheus, written in Go. Measures tru
 
 ## Quick Start
 
-### Option 1: Agentless ICMP `/probe` (easiest — single host)
+> **Recommended strategy:** Use **Point-to-Point UDP Echo** between hosts you control for maximum accuracy (true packet loss, HMAC-SHA256 authentication, payload corruption checks, and DF-bit Path MTU discovery). Fall back to **continuous ICMP** for routers, ISP gateways, and public endpoints where you cannot install an echo server. Both run simultaneously from the same binary.
 
-Use this to monitor routers, gateways, or hosts where you cannot install an agent. Unlike `blackbox_exporter`, each scraped target runs a **continuous** background probe loop (and stops automatically after 5 minutes with no scrapes).
+### Option 1: Point-to-Point UDP Echo (recommended — full accuracy)
 
-- **Windows:** Download and run the `.msi` from [Releases](https://github.com/callumau/link_ping_prometheus/releases/latest). It installs a hardened Windows service in localhost-only `/probe` mode (`127.0.0.1:2112`).
-- **Linux:**
-  ```sh
-  ./link_ping_prometheus -mode=probe -metrics=127.0.0.1:2112
-  ```
-- **Test it immediately:**
-  ```sh
-  curl 'http://127.0.0.1:2112/probe?target=1.1.1.1&protocol=icmp'
-  ```
-
-See [Grafana Alloy & Scraping](docs/scraping.md) for the ready-to-paste Alloy `/probe` config.
-
-### Option 2: Point-to-point UDP Echo (two hosts — full coverage)
-
-Run the echo server on one host and the prober on the other. Set `LINK_PING_ECHO_SECRET` on both ends to authenticate probes.
+Run the echo server on Node A and the prober on Node B. Set `LINK_PING_ECHO_SECRET` on both ends via environment variables (never CLI flags) and keep NTP synchronised (±30 s replay window).
 
 ```sh
-# Node A — echo server (fail-closed: -allow is required)
-LINK_PING_ECHO_SECRET="change-me-at-least-16-chars" \
-  ./link_ping_prometheus -mode=server -listen=":4000" -allow=192.0.2.11 -metrics="127.0.0.1:2112"
+# Generate one 32-byte shared secret (use the exact same value on both hosts)
+openssl rand -hex 32
 
-# Node B — client probing Node A
-LINK_PING_ECHO_SECRET="change-me-at-least-16-chars" \
-  ./link_ping_prometheus -mode=client -target="192.0.2.10:4000" -source="site-b" -metrics="127.0.0.1:2112"
+# Node A — echo server (fail-closed: -allow is required)
+export LINK_PING_ECHO_SECRET="<paste-secret>"
+./link_ping_prometheus -check-config -mode=server -listen=":4000" -allow=198.51.100.11 -source="node-a"
+./link_ping_prometheus -mode=server -listen=":4000" -allow=198.51.100.11 -source="node-a" -metrics="127.0.0.1:2112"
+
+# Node B — client probing Node A (+ 128 B payload integrity check)
+export LINK_PING_ECHO_SECRET="<paste-secret>"
+./link_ping_prometheus -check-config -mode=client -target="198.51.100.10:4000" -source="node-b" -payload=128
+./link_ping_prometheus -mode=client -target="198.51.100.10:4000" -source="node-b" -payload=128 -metrics="127.0.0.1:2112"
 ```
 
-You can also add `-probe-endpoint` to `-mode=client` or `-mode=both` (on `127.0.0.1:2112`) to run static UDP targets and on-demand ICMP `/probe` side by side.
+You can also add `-probe-endpoint` to `-mode=client` or `-mode=both` (on `127.0.0.1:2112`) to run static authenticated UDP links and on-demand ICMP `/probe` side by side.
+
+### Option 2: Agentless ICMP Fallback (single host — routers, gateways & ISPs)
+
+Use this where you cannot install an echo server. Unlike `blackbox_exporter`, every target runs a **continuous** background probe loop (default 500 ms) so short brownouts between scrapes are never missed.
+
+- **Windows:** Download and run the `.msi` from [Releases](https://github.com/callumau/link_ping_prometheus/releases/latest) (installs a hardened service in localhost-only `/probe` mode on `127.0.0.1:2112`).
+- **Linux / macOS (on-demand `/probe` for Grafana Alloy):**
+  ```sh
+  ./link_ping_prometheus -mode=probe -metrics=127.0.0.1:2112
+  curl 'http://127.0.0.1:2112/probe?target=1.1.1.1&protocol=icmp&name=cloudflare-dns'
+  ```
+- **Quick single-target ICMP one-liner (no JSON file or `/probe` needed):**
+  ```sh
+  ./link_ping_prometheus -mode=client -target=1.1.1.1 -target-protocol=icmp -interval=1s
+  ```
+
+See the **[Interactive Setup Guide](https://callumau.github.io/link_ping_prometheus/getting-started.html)** for copy-paste Windows, Linux, and macOS commands with explanations of what each command does, or [Grafana Alloy & Scraping](docs/scraping.md) for Alloy config.
 
 ## Choosing a Probe Mode (UDP vs ICMP vs TCP)
 
@@ -50,7 +58,7 @@ You can also add `-probe-endpoint` to `-mode=client` or `-mode=both` (on `127.0.
 | --- | --- | --- |
 | **Probing model** | Single echo per scrape (misses micro-outages between scrapes) | **Continuous** background loop (default 500ms) per target, even in `/probe` mode |
 | **Packet loss** | Binary `probe_success` (0 or 1 at scrape time) | True loss ratio (`timed_out / sent`) across every probe in the scrape window |
-| **Latency & jitter** | Single point-in-time `probe_duration_seconds` | Full `link_rtt_seconds` histogram + RFC 3550 smoothed jitter (`link_jitter_seconds`) |
+| **Latency & jitter** | Single point-in-time `probe_duration_seconds` | Full `link_rtt_seconds` histogram + RFC 3550 smoothed jitter (`link_rtt_jitter_seconds`) |
 | **Timeout handling** | Fixed timeout per scrape | Adaptive RFC 6298 RTO that tracks each link's RTT |
 | **Windows deployment** | Manual binary / NSSM setup | Native `.msi` installer (hardened Windows service, `IcmpSendEcho2` API — no raw sockets) |
 | **Two-ended extras** | N/A | Optional UDP echo mode with HMAC-SHA256 auth, payload integrity, and path MTU sweep |
@@ -59,9 +67,10 @@ You can also add `-probe-endpoint` to `-mode=client` or `-mode=both` (on `127.0.
 
 | Platform | How to install | Guide |
 | --- | --- | --- |
-| Windows | `.msi` installer (recommended) or standalone `.exe` | [Windows service](docs/windows-service.md) |
-| Linux | Hardened `systemd` unit | [Linux systemd](docs/linux-systemd.md) |
-| Docker | `ghcr.io/callumau/link_ping_prometheus` | [Docker](docs/docker.md) |
+| Windows | `.msi` installer (recommended) or standalone `.exe` | [Windows service](docs/windows-service.md) · [Web Setup Guide](https://callumau.github.io/link_ping_prometheus/getting-started.html) |
+| Linux | Hardened `systemd` unit | [Linux systemd](docs/linux-systemd.md) · [Web Setup Guide](https://callumau.github.io/link_ping_prometheus/getting-started.html) |
+| macOS | Native `arm64`/`x86_64` binary + `launchd` (unprivileged ICMP) | [Web Setup Guide](https://callumau.github.io/link_ping_prometheus/getting-started.html#macos-launchd) |
+| Docker | `ghcr.io/callumau/link_ping_prometheus` (`FROM scratch`) | [Docker](docs/docker.md) |
 | Fleet / Mesh | Ansible playbooks | [Ansible](docs/ansible.md) / [Mesh](docs/mesh-deployment.md) |
 
 ## Dashboard & Guides

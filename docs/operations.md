@@ -1,5 +1,22 @@
 # Operations
 
+## Offline config validation (`-check-config`) & version (`-version`)
+
+Before restarting a live service or rolling out a new `targets.json` or TLS
+certificate, validate the full configuration offline without binding any ports
+or opening `-log-file`:
+
+```sh
+link_ping_prometheus -version
+LINK_PING_ECHO_SECRET="$SECRET" link_ping_prometheus -check-config \
+  -mode=both -targets=/etc/link_ping/targets.json -allow-from-targets
+```
+
+`-check-config` runs the exact same validation pipeline as live startup and
+`-svc=install` (mode, allowlists, `targets.json` provenance/schema/windows,
+TLS certificate/key permissions and pairing, and listen/metrics address syntax)
+and prints a concise summary without ever echoing secret values.
+
 ## MTU discovery
 
 `-mtu-sweep` (default `5m`, `0` disables) proves a path carries full-size
@@ -25,27 +42,31 @@ frame that round-trips, published as `link_path_mtu_bytes`.
 
 ## HTTP endpoints
 
-`GET /healthz` and `GET /readyz` are unauthenticated liveness endpoints on the
-metrics listener; only `/metrics` and `/status` are gated. Both return `200 ok`
+`GET /healthz` and `GET /readyz` are unauthenticated liveness/readiness
+endpoints on the metrics listener; `/metrics`, `/status`, and `/probe` are
+auth-gated when Basic auth is enabled. Both health endpoints return `200 ok`
 (`text/plain`) over HTTP and HTTPS.
 
 - `/healthz` is always 200.
-- `/readyz` returns `503` while a client-mode agent has no target with a
-  working socket (server-only mode is always 200).
+- `/readyz` is an O(1) lock-free check returning `503` while a static client-mode
+  agent has no target with a working socket (`server` and `probe` modes are
+  always 200).
 
 `/metrics` serves at most 2 concurrent scrapes (a third gets `503`) under a 30s
 write timeout.
 
-`/status` returns a JSON snapshot of live per-target probe state: `link_up`,
-in-flight probes, consecutive misses, `send_failures` (current streak, reset on
-any successful write), RTO/SRTT, `jitter_seconds`, last sequence number, socket
-age, `path_mtu_bytes` (largest DF frame proven to round-trip; 0 = none yet),
-`last_echo_age_seconds` (-1 until the first echo) and `straggler` (1 while that
-target's probe loop was replaced but failed to join within 5s).
+`/status` returns a JSON snapshot containing the running `version`, a `targets`
+array of live per-target probe state (`link_up`, `probes_inflight`,
+`consecutive_misses`, `send_failures` reset on any successful write,
+`rto_seconds`/`srtt_seconds`, `jitter_seconds`, `last_seq`,
+`socket_age_seconds`, `path_mtu_bytes` where 0 = none yet,
+`last_echo_age_seconds` where -1 = no echo yet, and boolean `straggler` true
+while a replaced loop failed to join within 5s), and a `process` object.
 
-The snapshot also carries a `process` object (`heap_alloc_bytes`,
+The `process` object (`heap_alloc_bytes`,
 `heap_sys_bytes`, `heap_idle_bytes`, `heap_released_bytes`,
-`stack_inuse_bytes`, `gc_sys_bytes`, `sys_bytes`, `gc_count`, `goroutines`).
+`stack_inuse_bytes`, `gc_sys_bytes`, `sys_bytes`, `gc_count`, `goroutines`)
+makes heap growth directly observable.
 Like `/metrics`, `/status` is auth-gated and serves at most 2 concurrent
 requests (a third gets `503`): the snapshot copies and sorts the registry, and
 `process` runs a stop-the-world `runtime.ReadMemStats`.
@@ -55,8 +76,14 @@ pauses into the probe loop.
 
 ## Resource footprint
 
-Metric handles resolve once per target at startup. Above 100 targets, set
-`GOMEMLIMIT=256MiB` or higher as a system env var and restart.
+Metric handles and per-target status slots resolve once per target at startup,
+response queues start at 16 pointer-free slots (growing dynamically up to
+`maxPendingWindow` on bursts and shrinking back after drain), and idle MTU
+sweep buffers are pooled. On a 250-target adaptive + MTU + HMAC fleet
+(`TestLargeTargetListFootprint`), steady-state live heap stays around
+**~6.8–7.1 MiB** with **3.0 goroutines per target**. For very large fleets
+(500+ targets or heavy scrape concurrency), raise `GOMEMLIMIT=256MiB` via
+environment variable and restart.
 
 ## Memory and runtime tuning
 

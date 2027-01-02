@@ -635,6 +635,32 @@ curl -s http://127.0.0.1:2112/healthz</code></pre>
         <strong>What this runs &amp; why:</strong> Installs a macOS LaunchDaemon running unprivileged as <code>_nobody</code> that starts automatically at boot, restarts automatically if killed (<code>KeepAlive</code>), and logs with built-in size rotation to <code>/var/log/link_ping_prometheus/service.log</code>. If you add an HMAC secret via <code>EnvironmentVariables</code> in the plist, set <code>sudo chmod 600</code> on the plist so only <code>root</code> can read it.
       </div>
 
+      <h2 id="verify-checklist">6. Verify Everything Works (What Healthy Output Looks Like)</h2>
+      <p>
+        After starting the service on Windows, Linux, or macOS, run these four quick checks to confirm the binary,
+        probing loop, Path MTU sweep, and Prometheus exposition are all healthy:
+      </p>
+      <pre><code># 1. Process liveness &amp; readiness (both should print: ok)
+curl -s http://127.0.0.1:2112/healthz
+curl -s http://127.0.0.1:2112/readyz
+
+# 2. Human-readable JSON snapshot (version, per-link state, Path MTU, Go heap &amp; goroutines)
+curl -s http://127.0.0.1:2112/status
+
+# 3. Core Prometheus metrics for static UDP / targets.json links
+curl -s http://127.0.0.1:2112/metrics | grep -E '^link_(up|probes_sent|probes_timed_out|rtt_srtt|path_mtu|ping_build_info)'
+
+# 4. On-demand continuous ICMP check (when -mode=probe or -probe-endpoint is enabled)
+curl -s 'http://127.0.0.1:2112/probe?target=1.1.1.1&amp;protocol=icmp&amp;name=cloudflare-dns' | grep -E '^link_(up|target_info|rtt_srtt)'</code></pre>
+      <div class="why-box">
+        <strong>What healthy output looks like:</strong>
+        <ul>
+          <li><code>/readyz</code> returns <code>200 ok</code> (a <code>503</code> in client mode means no target has a working socket yet — check DNS, firewall, or Linux <code>ping_group_range</code>).</li>
+          <li><code>/status</code> shows your expected <code>"version"</code>, <code>"link_up": true</code>, <code>"consecutive_misses": 0</code>, <code>"send_failures": 0</code>, a positive <code>"srtt_seconds"</code>, and (on UDP links) <code>"path_mtu_bytes": 1432</code> (or your tunnel's real MTU).</li>
+          <li>On the echo server, <code>link_server_probes_dropped_total{reason="hmac"}</code> and <code>{reason="replay"}</code> remain <code>0</code> — if either climbs, check your shared <code>LINK_PING_ECHO_SECRET</code> and NTP sync.</li>
+        </ul>
+      </div>
+
       <nav class="page-nav" aria-label="Page navigation">
         <a href="index.html">
           <span class="dir">← Previous</span>
@@ -655,6 +681,7 @@ curl -s http://127.0.0.1:2112/healthz</code></pre>
       <a href="#icmp-fallback">3. ICMP Fallback</a>
       <a href="#hybrid-setup">4. Hybrid UDP + ICMP</a>
       <a href="#macos-launchd">5. macOS LaunchDaemon</a>
+      <a href="#verify-checklist">6. Verify It Works</a>
     </aside>
   </div>
   <script src="assets/docs.js"></script>
