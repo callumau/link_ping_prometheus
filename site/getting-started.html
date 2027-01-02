@@ -61,11 +61,92 @@
       <div class="callout info">
         <div class="callout-title">Which Setup Should I Pick?</div>
         <ul>
+          <li><strong><a href="#builder">Interactive Command &amp; Config Builder</a>:</strong> Type your site name and peer IP to generate tailored, ready-to-copy commands, <code>targets.json</code>, and <code>config.alloy</code> for Windows, Linux, or macOS.</li>
           <li><strong><a href="#p2p-udp">Point-to-Point UDP Link (Recommended)</a>:</strong> You control both ends (e.g. Sydney DC ↔ Melbourne DC, office ↔ cloud VPS). Gives true packet loss, HMAC auth, payload integrity, and Path MTU discovery.</li>
           <li><strong><a href="#icmp-fallback">Agentless ICMP Fallback</a>:</strong> You cannot install an agent on the remote endpoint (ISP gateway, router, <code>1.1.1.1</code>). Gives continuous 500 ms probing without remote software.</li>
           <li><strong><a href="#hybrid-setup">Hybrid (UDP + ICMP Together)</a>:</strong> Monitor your critical controlled links over authenticated UDP and your upstream routers/ISPs over ICMP from the exact same service.</li>
         </ul>
       </div>
+
+      <h2 id="builder">Interactive Setup Command &amp; Config Builder</h2>
+      <p>
+        Enter your own site names and IP addresses below to generate copy-pasteable commands, <code>targets.json</code>,
+        and Grafana Alloy config. Everything runs 100% locally in your browser — nothing is transmitted over the network.
+      </p>
+
+      <section id="setup-builder" class="builder" aria-label="Interactive setup command and config builder">
+        <div class="builder-head">
+          <h3>Build Your Copy-Paste Config</h3>
+          <span class="badge green">Client-Side Only</span>
+        </div>
+        <div class="builder-body">
+          <div class="builder-grid">
+            <div class="field">
+              <label for="b-pattern">Deployment Pattern</label>
+              <select id="b-pattern">
+                <option value="p2p">Point-to-Point UDP (Recommended)</option>
+                <option value="hybrid">Hybrid (P2P UDP + ICMP Fallback)</option>
+                <option value="icmp-probe">Agentless ICMP via Alloy (/probe)</option>
+                <option value="icmp-single">Quick Single-Target ICMP One-Liner</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="b-os">Operating System</label>
+              <select id="b-os">
+                <option value="linux">Linux (systemd)</option>
+                <option value="windows">Windows (PowerShell Service)</option>
+                <option value="macos">macOS (CLI / launchd)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="b-source">Local Site Name (-source)</label>
+              <input id="b-source" type="text" value="syd-dc-01" autocomplete="off">
+            </div>
+            <div class="field">
+              <label for="b-peer-name">Remote Peer / Target Name</label>
+              <input id="b-peer-name" type="text" value="mel-dc-01" autocomplete="off">
+            </div>
+            <div class="field">
+              <label for="b-peer-ip">Remote Peer IP or Host</label>
+              <input id="b-peer-ip" type="text" value="198.51.100.11" autocomplete="off">
+            </div>
+            <div class="field">
+              <label for="b-local-ip">Local IP (for Peer's -allow)</label>
+              <input id="b-local-ip" type="text" value="198.51.100.10" autocomplete="off">
+            </div>
+          </div>
+
+          <div class="builder-toggles">
+            <label class="toggle-label"><input id="b-payload" type="checkbox" checked> Enable 128 B Payload Integrity (<code>-payload=128</code>)</label>
+            <label class="toggle-label"><input id="b-probe" type="checkbox"> Also enable <code>/probe</code> ICMP endpoint</label>
+            <label class="toggle-label"><input id="b-check" type="checkbox" checked> Include <code>-check-config</code> dry-run step</label>
+          </div>
+
+          <div id="b-warn" class="builder-warn" role="status">
+            Shell/PowerShell metacharacters or spaces were stripped automatically to keep generated commands safe to copy and paste.
+          </div>
+
+          <div class="builder-out-tabs" role="tablist">
+            <button class="builder-out-btn active" type="button" data-panel="cmds">Commands to Run</button>
+            <button class="builder-out-btn" type="button" data-panel="targets">targets.json</button>
+            <button class="builder-out-btn" type="button" data-panel="alloy">config.alloy</button>
+          </div>
+
+          <div class="builder-panel active" data-panel="cmds">
+            <pre><code id="b-out-cmds"></code></pre>
+          </div>
+          <div class="builder-panel" data-panel="targets">
+            <pre><code id="b-out-targets"></code></pre>
+          </div>
+          <div class="builder-panel" data-panel="alloy">
+            <pre><code id="b-out-alloy"></code></pre>
+          </div>
+
+          <div class="why-box" style="margin-top:10px;margin-bottom:0;">
+            <strong>What this generates &amp; why:</strong> <span id="b-out-why"></span>
+          </div>
+        </div>
+      </section>
 
       <h2 id="install">1. Install &amp; Verify the Binary</h2>
       <p>Download the latest release binary for your platform and cryptographically verify its SLSA provenance or Cosign-signed <code>checksums.txt</code> before running it.</p>
@@ -157,8 +238,8 @@ tar -xzf "${TAR}" link_ping_prometheus
 sudo install -m 0755 link_ping_prometheus /usr/local/bin/link_ping_prometheus
 rm -f "${TAR}" checksums.txt checksums.txt.sigstore.json link_ping_prometheus
 
-# Verify installation
-/usr/local/bin/link_ping_prometheus -h 2>&1 | head -n 10</code></pre>
+# Verify installation & version
+/usr/local/bin/link_ping_prometheus -version</code></pre>
           <div class="why-box">
             <strong>What this runs &amp; why:</strong>
             <ul>
@@ -196,7 +277,7 @@ sudo mkdir -p /usr/local/bin
 sudo install -m 0755 link_ping_prometheus /usr/local/bin/link_ping_prometheus
 rm -f "${TAR}" checksums.txt checksums.txt.sigstore.json link_ping_prometheus
 
-/usr/local/bin/link_ping_prometheus -h 2>&1 | head -n 10</code></pre>
+/usr/local/bin/link_ping_prometheus -version</code></pre>
           <div class="why-box">
             <strong>What this runs &amp; why:</strong>
             <ul>
@@ -424,7 +505,10 @@ curl -s http://127.0.0.1:2112/metrics | grep -E '^link_(up|probes_sent|rtt_srtt)
 (Invoke-WebRequest 'http://127.0.0.1:2112/probe?target=1.1.1.1&amp;protocol=icmp&amp;name=cloudflare-dns' -UseBasicParsing).Content
 
 # Or run standalone in a console without installing a service:
-.\link_ping_prometheus.exe -mode=probe -metrics=127.0.0.1:2112</code></pre>
+.\link_ping_prometheus.exe -mode=probe -metrics=127.0.0.1:2112
+
+# Quick single-target continuous ICMP one-liner (no JSON file or /probe needed):
+.\link_ping_prometheus.exe -mode=client -target=1.1.1.1 -target-protocol=icmp -interval=1s</code></pre>
           <div class="why-box">
             <strong>What this runs &amp; why:</strong> Windows ICMP uses Microsoft's native <code>iphlpapi.dll</code> (<code>IcmpSendEcho2</code> / <code>Icmp6SendEcho2</code>) — it requires <strong>no raw sockets and no Administrator privileges</strong> to send pings. The first <code>/probe</code> request waits up to <code>1s</code> (<code>-probe-warmup</code>) for an initial echo so your first scrape already reports <code>link_up 1</code>.
           </div>
@@ -446,7 +530,10 @@ sudo chmod 600 /etc/link_ping_prometheus.env
 sudo systemctl restart link_ping_prometheus
 
 # 3. Test an immediate continuous ICMP scrape
-curl -s 'http://127.0.0.1:2112/probe?target=1.1.1.1&amp;protocol=icmp&amp;name=cloudflare-dns' | grep -E '^link_(up|target_info|rtt_srtt)'</code></pre>
+curl -s 'http://127.0.0.1:2112/probe?target=1.1.1.1&amp;protocol=icmp&amp;name=cloudflare-dns' | grep -E '^link_(up|target_info|rtt_srtt)'
+
+# Tip: for a quick standalone single-target ICMP test without /probe or targets.json:
+/usr/local/bin/link_ping_prometheus -mode=client -target=1.1.1.1 -target-protocol=icmp -interval=1s</code></pre>
           <div class="why-box">
             <strong>What this runs &amp; why:</strong>
             <ul>
@@ -562,6 +649,7 @@ curl -s http://127.0.0.1:2112/healthz</code></pre>
 
     <aside class="toc" aria-label="On this page">
       <div class="toc-title">On this page</div>
+      <a href="#builder">Interactive Builder</a>
       <a href="#install">1. Install &amp; Verify</a>
       <a href="#p2p-udp">2. Point-to-Point UDP</a>
       <a href="#icmp-fallback">3. ICMP Fallback</a>

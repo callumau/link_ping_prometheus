@@ -198,21 +198,60 @@ ansible-playbook -i deploy/ansible/inventory.yml deploy/ansible/mesh.yml</code><
         <li><strong>Clean up servers:</strong> Remove <code>LINK_PING_ECHO_SECRET_OLD</code> from every server and restart. The old secret is now completely retired.</li>
       </ol>
 
-      <h2 id="day-two">3. Hot Reload, Health Endpoints &amp; Tuning</h2>
+      <h2 id="triage">3. Dry-Run Validation (<code>-check-config</code>) &amp; Quick Diagnostic Triage</h2>
+      <p>
+        Before restarting a production service or pushing a new <code>targets.json</code> / TLS certificate, run
+        <code>-check-config</code> to validate every flag, file permission, TLS keypair, and allowlist offline without
+        binding any ports or writing to your log file:
+      </p>
+      <pre><code># Print installed binary version, OS/arch, and Go toolchain
+link_ping_prometheus -version
+
+# Offline dry-run validation (exits 0 with a summary, or non-zero with the exact error)
+LINK_PING_ECHO_SECRET="$SECRET" link_ping_prometheus -check-config \
+  -mode=both -targets=/etc/link_ping/targets.json -allow-from-targets
+
+# Inspect live version, target RTT/loss/MTU, and Go heap/goroutine stats in one call
+curl -s http://127.0.0.1:2112/status</code></pre>
+      <div class="why-box">
+        <strong>What this runs &amp; why:</strong> <code>-check-config</code> executes the exact same validation pipeline used by both live startup and <code>-svc=install</code> — it catches missing <code>-allow</code> lists, bad JSON syntax, unsafe file permissions/DACLs, or mismatched TLS certs before a service restart ever happens, and never echoes secret values to stdout.
+      </div>
+
+      <div class="triage-grid">
+        <div class="triage-card">
+          <h4>1. Service won't start?</h4>
+          <p>Run the exact service flags with <code>-check-config</code>. Check stderr for rejected flags, unreadable <code>targets.json</code>, or TLS file mode errors.</p>
+        </div>
+        <div class="triage-card">
+          <h4>2. UDP 100% loss, packets arriving?</h4>
+          <p>Check <code>link_server_probes_dropped_total</code> on the echo server by <code>reason</code>: <code>allowlist</code>, <code>hmac</code>, or <code>replay</code> (NTP drift &gt;30 s).</p>
+        </div>
+        <div class="triage-card">
+          <h4>3. Small pings OK, big transfers hang?</h4>
+          <p>Check <code>link_path_mtu_bytes</code> and <code>link_mtu_probes_lost_total</code> for VPN/GRE/PPPoE MTU blackholes (PMTUD failure).</p>
+        </div>
+        <div class="triage-card">
+          <h4>4. Only ICMP shows loss, UDP is 0%?</h4>
+          <p>Upstream router CoPP is rate-limiting ICMP. Raise ICMP interval to <code>1s</code>–<code>2s</code> or probe a UDP echo host behind the router.</p>
+        </div>
+      </div>
+
+      <h2 id="day-two">4. Hot Reload, Health Endpoints &amp; Tuning</h2>
       <ul>
         <li><strong>Hot-reloading <code>targets.json</code>:</strong> On Linux/macOS run <code>sudo systemctl reload link_ping_prometheus</code> (or <code>kill -HUP</code>). On Windows services (no <code>SIGHUP</code>), pass <code>-targets-reload-interval=30s</code>. Removed targets automatically withdraw their Prometheus series so stale <code>link_up=1</code> gauges vanish; a broken JSON edit keeps the previous targets running safely.</li>
+        <li><strong>Zero-downtime TLS cert renewal:</strong> Renewed <code>-metrics-tls-cert</code>/<code>-key</code> pairs are detected automatically via <code>(mtime, size, dev, inode)</code> on Unix and reloaded on the next handshake with no restart.</li>
         <li><strong>Live inspection endpoints:</strong>
           <ul>
             <li><code>GET /healthz</code> — always <code>200 ok</code> while process is alive (unauthenticated).</li>
             <li><code>GET /readyz</code> — returns <code>503</code> if a client-mode agent has no target with a live socket (unauthenticated).</li>
-            <li><code>GET /status</code> — JSON snapshot of every target's live RTT, jitter, RTO, Path MTU, consecutive misses, plus process heap/GC/goroutine telemetry (auth-gated and concurrency-capped like <code>/metrics</code>).</li>
+            <li><code>GET /status</code> — JSON snapshot with the running <code>version</code>, every target's live RTT, jitter, RTO, Path MTU, consecutive misses, plus process heap/GC/goroutine telemetry (auth-gated and concurrency-capped like <code>/metrics</code>).</li>
           </ul>
         </li>
         <li><strong>Path MTU sweeps:</strong> Enabled every 5 minutes by default on UDP targets (<code>-mtu-sweep=5m</code>). Uses a dedicated DF-set socket and separate counters (<code>link_mtu_probes_sent_total</code> / <code>link_mtu_probes_lost_total</code>) so MTU probing never pollutes your main packet-loss ratio.</li>
         <li><strong>Memory tuning:</strong> Default <code>GOMEMLIMIT</code> is <code>128MiB</code>. For quiet agents with periodic scrapes where you want unused heap returned promptly to the OS, add <code>-mem-scavenge=5m</code>. Leave <code>-metrics-gzip=false</code> unless exporting hundreds of targets.</li>
       </ul>
 
-      <h2 id="troubleshooting">4. Troubleshooting Common Real-World Issues</h2>
+      <h2 id="troubleshooting">5. Troubleshooting Common Real-World Issues</h2>
       <div class="table-wrap">
         <table>
           <thead>
@@ -273,8 +312,9 @@ ansible-playbook -i deploy/ansible/inventory.yml deploy/ansible/mesh.yml</code><
       <div class="toc-title">On this page</div>
       <a href="#updating">1. Updating Safely</a>
       <a href="#secret-rotation">2. HMAC Secret Rotation</a>
-      <a href="#day-two">3. Hot Reload &amp; Tuning</a>
-      <a href="#troubleshooting">4. Troubleshooting</a>
+      <a href="#triage">3. Dry-Run &amp; Triage</a>
+      <a href="#day-two">4. Hot Reload &amp; Tuning</a>
+      <a href="#troubleshooting">5. Troubleshooting</a>
     </aside>
   </div>
   <script src="assets/docs.js"></script>

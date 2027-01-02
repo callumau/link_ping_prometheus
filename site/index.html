@@ -80,9 +80,13 @@
 
       <h2 id="explore">Explore the Guides</h2>
       <div class="card-grid">
+        <a class="card" href="getting-started.html#builder">
+          <div class="card-title">Interactive Setup Builder <span class="badge green">New</span></div>
+          <p>Enter your site names and peer IPs to generate copy-pasteable <strong>Windows, Linux, and macOS</strong> commands, <code>targets.json</code>, and <code>config.alloy</code> — 100% client-side.</p>
+        </a>
         <a class="card" href="getting-started.html">
           <div class="card-title">Setup Guide <span class="badge">Start</span></div>
-          <p>Copy-paste commands for <strong>Windows, Linux, and macOS</strong> with plain-English explanations of what each command runs and why — covering P2P UDP, ICMP fallback, and hybrid setups.</p>
+          <p>Step-by-step instructions with plain-English explanations of what each command runs and why — covering P2P UDP, ICMP fallback, and hybrid setups.</p>
         </a>
         <a class="card" href="alloy-and-grafana.html">
           <div class="card-title">Grafana Alloy &amp; Dashboards <span class="badge green">Visuals</span></div>
@@ -148,7 +152,7 @@
 
       <h2 id="design">Core Engineering Guarantees</h2>
       <ul>
-        <li><strong>Minimal footprint &amp; dependencies:</strong> Single static Go binary with only two runtime dependencies (<code>prometheus/client_golang</code> and <code>golang.org/x/sys</code>), default <code>128 MiB</code> soft memory limit, and zero external runtimes.</li>
+        <li><strong>Minimal footprint &amp; zero-alloc hot paths:</strong> Single static Go binary with only two runtime dependencies (<code>prometheus/client_golang</code> and <code>golang.org/x/sys</code>), <code>0 allocs/op</code> UDP echo &amp; HMAC processing, default <code>128 MiB</code> soft memory limit, and zero external runtimes.</li>
         <li><strong>Fail-closed by default:</strong> The echo server refuses to start without an explicit IP/CIDR <code>-allow</code> list; metrics default to <code>127.0.0.1:2112</code>; Basic Auth refuses plaintext HTTP unless explicitly opted in; remote <code>/probe</code> requires Basic Auth, TLS, and <code>-probe-allow</code>.</li>
         <li><strong>Monotonic RTT accounting:</strong> Round-trip time is computed purely from monotonic clocks (and QPC on Windows), never wall-clock subtraction — NTP steps or VM snapshot restores can never produce negative RTTs or stuck in-flight probes.</li>
         <li><strong>Exact counter balance:</strong> Every probe sent resolves to exactly one bucket: <code>sent = rtt_count + timed_out + corrupted + inflight</code>. Local socket write errors and MTU sweep probes stay strictly outside the wire-loss denominator.</li>

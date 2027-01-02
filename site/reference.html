@@ -81,11 +81,14 @@
             <tr><th>Flag</th><th>Default</th><th>Description</th></tr>
           </thead>
           <tbody>
+            <tr><td><code>-version</code></td><td><code>false</code></td><td>Print build version, OS/arch, and Go version, then exit</td></tr>
+            <tr><td><code>-check-config</code></td><td><code>false</code></td><td>Validate flags, targets file, TLS pair, and allowlist, print summary (no secrets), and exit without binding ports</td></tr>
             <tr><td><code>-mode</code></td><td><code>server</code></td><td>Operation mode: <code>server</code>, <code>client</code>, <code>both</code>, or <code>probe</code></td></tr>
             <tr><td><code>-listen</code></td><td><code>:4000</code></td><td>Server UDP listen address</td></tr>
             <tr><td><code>-allow</code></td><td><code>""</code></td><td>Server fail-closed client IP/CIDR allowlist (comma-separated, max 256)</td></tr>
             <tr><td><code>-allow-from-targets</code></td><td><code>false</code></td><td>Derive server allowlist from <code>-targets</code> (IP literals only) and skip local <code>-source</code></td></tr>
-            <tr><td><code>-target</code></td><td><code>""</code></td><td>Single UDP target (<code>host:port</code>)</td></tr>
+            <tr><td><code>-target</code></td><td><code>""</code></td><td>Single target address (<code>host:port</code> for UDP, or <code>host</code>/IP with <code>-target-protocol=icmp</code>)</td></tr>
+            <tr><td><code>-target-protocol</code></td><td><code>udp</code></td><td>Probe protocol for single <code>-target</code>: <code>udp</code> or <code>icmp</code></td></tr>
             <tr><td><code>-targets</code></td><td><code>""</code></td><td>Path to JSON targets file (supports <code>"protocol": "udp"</code> or <code>"icmp"</code>)</td></tr>
             <tr><td><code>-targets-reload-interval</code></td><td><code>0</code></td><td>Poll <code>-targets</code> at this interval (Unix also supports <code>SIGHUP</code>)</td></tr>
             <tr><td><code>-source</code></td><td>hostname</td><td><code>source</code> label on all exported metrics</td></tr>

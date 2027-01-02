@@ -114,7 +114,29 @@
         stay strictly outside this balance so local host issues or MTU discovery never fabricate wire packet loss.
       </p>
 
-      <h2 id="promql">4. Essential PromQL Recipes</h2>
+      <h2 id="performance">4. Zero-Allocation Hot Paths &amp; Footprint</h2>
+      <p>
+        On the UDP echo server and wire-crypto hot paths, <code>link_ping_prometheus</code> uses
+        <code>ReadFromUDPAddrPort</code> / <code>WriteToUDPAddrPort</code> and pre-allocated per-loop
+        <code>probeMACer</code> buffers so sustained high-rate probing creates <strong>zero heap allocations per
+        datagram</strong> (measured via <code>go test -bench=. -benchmem ./internal/prober/...</code> on Linux x86_64):
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Hot-Path Operation</th><th>Latency</th><th>Heap Allocated</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>Server datagram pipeline (plain UDP: allowlist + rate limit + dup guard + metrics)</td><td><code>~217 ns/op</code></td><td><code>0 B/op · 0 allocs/op</code></td></tr>
+            <tr><td>Server datagram pipeline (full-frame HMAC-SHA256 + replay guard + dup guard)</td><td><code>~438 ns/op</code></td><td><code>0 B/op · 0 allocs/op</code></td></tr>
+            <tr><td>Wire HMAC header digest (<code>probeMACer.digestHeader</code>)</td><td><code>~169 ns/op</code></td><td><code>0 B/op · 0 allocs/op</code></td></tr>
+            <tr><td>Build 128 B payload probe frame with full-frame HMAC</td><td><code>~283 ns/op</code></td><td><code>0 B/op · 0 allocs/op</code></td></tr>
+            <tr><td>Real kernel UDP loopback echo round-trip (<code>*net.UDPConn</code>)</td><td><code>~17 µs/op</code></td><td><code>0 allocs/op</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 id="promql">5. Essential PromQL Recipes</h2>
       <div class="callout info">
         <div class="callout-title">Always Match Rate Windows</div>
         <p>
@@ -157,7 +179,8 @@ link_path_mtu_bytes &lt; max_over_time(link_path_mtu_bytes[24h])</code></pre>
       <a href="#wire-protocol">1. UDP Wire Frame</a>
       <a href="#timing">2. RTT, RTO &amp; Jitter</a>
       <a href="#balance">3. Metrics Balance</a>
-      <a href="#promql">4. PromQL Recipes</a>
+      <a href="#performance">4. Performance &amp; Footprint</a>
+      <a href="#promql">5. PromQL Recipes</a>
     </aside>
   </div>
   <script src="assets/docs.js"></script>

@@ -71,6 +71,7 @@
         <li><strong>Full-frame HMAC-SHA256 (<code>-echo-secret</code>):</strong> Authenticates header + payload (default <code>full-frame</code>). Constant-time verification with zero-length old-secret guard.</li>
         <li><strong>±30 s Replay Window + Duplicate-Bounce Guard:</strong> Drops stale/replayed timestamps and recently echoed <code>(source_ip, seq, ts)</code> tuples (excluding source port so rotating-port replays cannot drain a legitimate client's budget).</li>
         <li><strong>Post-auth Per-IP Rate Limit (2,000 pkt/s) &amp; Bounded Series Cache:</strong> Charged <em>only</em> after authentication, so spoofed junk can never spend a real client's budget or consume one of the 1,024 CIDR client series slots.</li>
+        <li><strong>Client-side Sequence Window Filtering:</strong> The client reader drops out-of-window sequence numbers (<code>seq == 0</code>, future, or already-expired sequences) via lock-free atomics <em>before</em> HMAC verification and before queueing into the response channel, preventing spoofed floods from stalling legitimate echoes.</li>
       </ol>
 
       <div class="callout warn">
@@ -94,13 +95,14 @@
       <ul>
         <li><strong>Localhost default:</strong> <code>-metrics</code> defaults to <code>127.0.0.1:2112</code>. Binding off-loopback without auth logs an explicit startup warning because <code>/metrics</code> and <code>/status</code> expose your probe topology.</li>
         <li><strong>Constant-time Basic Auth + brute-force throttling:</strong> Username and password are SHA-256 hashed and compared in constant time without short-circuiting. Repeated failures from an IP receive HTTP <code>429 Too Many Requests</code> while valid credentials continue to succeed.</li>
-        <li><strong>TLS 1.2+ with zero-downtime certificate hot-reload:</strong> Renewed certs are picked up per handshake via <code>GetCertificate</code> without restarting the agent; broken/partial renewals keep serving the previous valid certificate.</li>
+        <li><strong>TLS 1.2+ with zero-downtime certificate hot-reload:</strong> Renewed certs are picked up per handshake via <code>GetCertificate</code> using <code>(mtime, size, dev, inode)</code> fingerprinting on Unix so atomic rename renewals take effect immediately even with identical timestamps; broken/partial renewals keep serving the previous valid certificate.</li>
         <li><strong>Pre-auth connection bounds:</strong> Accepted connections capped at 256, headers capped at 16 KiB with 10 s <code>ReadHeaderTimeout</code>, <code>WriteTimeout</code> 30 s, and <code>X-Content-Type-Options: nosniff</code> on every endpoint.</li>
       </ul>
 
       <h2 id="file-service">4. File Provenance &amp; OS Service Hardening</h2>
       <ul>
-        <li><strong>Anti-symlink &amp; DACL enforcement (<code>internal/filetrust</code>):</strong> Config files (<code>-targets</code>), TLS cert/key pairs, and rotating log files refuse symlinks, FIFOs, foreign owners, group/world write bits (and foreign read bits on TLS keys) on Unix, and verify Windows DACLs on the open file handle (failing closed on NULL or foreign-granting DACLs).</li>
+        <li><strong>Anti-symlink, atomic log rotation &amp; DACL enforcement (<code>internal/filetrust</code>, <code>internal/logging</code>):</strong> Config files (<code>-targets</code>), TLS cert/key pairs, and rotating log files refuse symlinks, FIFOs, foreign owners (failing closed if platform stat metadata is unavailable), group/world write bits (and foreign read bits on TLS keys) on Unix, and verify Windows DACLs on the open file handle. On Linux, log rotation uses atomic <code>renameat2(RENAME_NOREPLACE)</code> so a pre-planted symlink at a backup filename is never overwritten.</li>
+        <li><strong>Supply-chain &amp; deployment guardrails:</strong> All GitHub Actions are full-SHA pinned, release artifacts carry keyless Cosign signatures and SLSA build provenance, Authenticode timestamping uses HTTPS, Ansible pre-flight guardrails reject shell/PowerShell metacharacters across all rendered variables, and mesh config-pull scripts reject git option injection and path traversal.</li>
         <li><strong>Zero credential CLI persistence:</strong> <code>-svc=install</code> strips all credential flags from the SCM command line. Windows secrets live exclusively in the ACL-protected SCM <code>Environment</code> <code>REG_MULTI_SZ</code> value; Linux secrets live in <code>0600</code> <code>/etc/link_ping_prometheus.env</code>.</li>
         <li><strong>Systemd &amp; container least privilege:</strong> Linux systemd unit runs as <code>nobody</code> with <code>CapabilityBoundingSet=</code>, <code>NoNewPrivileges=true</code>, <code>ProtectSystem=strict</code>, and <code>MemoryDenyWriteExecute=true</code>. The container image runs <code>FROM scratch</code> as UID <code>65532:65532</code>.</li>
       </ul>
