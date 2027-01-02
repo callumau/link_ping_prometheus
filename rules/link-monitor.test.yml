@@ -1,0 +1,194 @@
+---
+# Unit tests for rules/link-monitor.yml — executed by `promtool test rules`.
+# Verifies both that critical alerts fire under real fault patterns AND that
+# anti-flap guards (such as LinkDown requiring >= 95% loss) prevent false pages.
+
+rule_files:
+  - link-monitor.yml
+
+evaluation_interval: 1m
+
+tests:
+  # 1. Healthy link: link_up=1, 0% loss -> zero alerts fire.
+  - interval: 1m
+    input_series:
+      - series: 'link_up{source="syd-dc-01",target="mel-dc-01",address="198.51.100.11:4000"}'
+        values: '1+0x20'
+      - series: 'link_probes_sent_total{source="syd-dc-01",target="mel-dc-01",address="198.51.100.11:4000"}'
+        values: '0+120x20'
+      - series: 'link_probes_timed_out_total{source="syd-dc-01",target="mel-dc-01",address="198.51.100.11:4000"}'
+        values: '0+0x20'
+      - series: 'link_probes_inflight{source="syd-dc-01",target="mel-dc-01",address="198.51.100.11:4000"}'
+        values: '0+0x20'
+      - series: 'link_probes_corrupted_total{source="syd-dc-01",target="mel-dc-01",address="198.51.100.11:4000"}'
+        values: '0+0x20'
+      - series: 'link_rtt_seconds_count{source="syd-dc-01",target="mel-dc-01",address="198.51.100.11:4000"}'
+        values: '0+120x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: LinkDown
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: HighPacketLoss
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: SeverePacketLoss
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: LinkMonitorAbsent
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: LinkProbesStalled
+        exp_alerts: []
+
+  # 2. True outage: link_up=0 AND 100% packet loss -> LinkDown + SeverePacketLoss + HighPacketLoss.
+  - interval: 1m
+    input_series:
+      - series: 'link_up{source="syd-dc-01",target="sin-pop-01",address="203.0.113.20:4000"}'
+        values: '0+0x20'
+      - series: 'link_probes_sent_total{source="syd-dc-01",target="sin-pop-01",address="203.0.113.20:4000"}'
+        values: '0+120x20'
+      - series: 'link_probes_timed_out_total{source="syd-dc-01",target="sin-pop-01",address="203.0.113.20:4000"}'
+        values: '0+120x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: LinkDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              component: connectivity
+              source: syd-dc-01
+              target: sin-pop-01
+              address: 203.0.113.20:4000
+            exp_annotations:
+              summary: 'Link sin-pop-01 (203.0.113.20:4000) is DOWN from syd-dc-01'
+              description: 'True outage: link_up == 0 with >= 95% packet loss for 5+ minutes. Check the remote echo server (or ICMP target) and the path between them.'
+      - eval_time: 15m
+        alertname: SeverePacketLoss
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              source: syd-dc-01
+              target: sin-pop-01
+              address: 203.0.113.20:4000
+            exp_annotations:
+              summary: 'Severe packet loss on sin-pop-01 from syd-dc-01 (100%)'
+              description: 'True network loss above 20% for 5 minutes. Treat as an outage-level link fault even if link_up is still 1.'
+
+  # 3. Heavy-loss flap (40% loss, link_up=0): SeverePacketLoss fires, LinkDown MUST NOT fire.
+  - interval: 1m
+    input_series:
+      - series: 'link_up{source="syd-dc-01",target="isp-gw",address="192.0.2.1"}'
+        values: '0+0x20'
+      - series: 'link_probes_sent_total{source="syd-dc-01",target="isp-gw",address="192.0.2.1"}'
+        values: '0+100x20'
+      - series: 'link_probes_timed_out_total{source="syd-dc-01",target="isp-gw",address="192.0.2.1"}'
+        values: '0+40x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: LinkDown
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: SeverePacketLoss
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              source: syd-dc-01
+              target: isp-gw
+              address: 192.0.2.1
+            exp_annotations:
+              summary: 'Severe packet loss on isp-gw from syd-dc-01 (40%)'
+              description: 'True network loss above 20% for 5 minutes. Treat as an outage-level link fault even if link_up is still 1.'
+
+  # 4. Moderate packet loss (10%, link_up=1): HighPacketLoss fires, SeverePacketLoss does not.
+  - interval: 1m
+    input_series:
+      - series: 'link_up{source="syd-dc-01",target="mel-dc-01",address="198.51.100.11:4000"}'
+        values: '1+0x20'
+      - series: 'link_probes_sent_total{source="syd-dc-01",target="mel-dc-01",address="198.51.100.11:4000"}'
+        values: '0+100x20'
+      - series: 'link_probes_timed_out_total{source="syd-dc-01",target="mel-dc-01",address="198.51.100.11:4000"}'
+        values: '0+10x20'
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: HighPacketLoss
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              source: syd-dc-01
+              target: mel-dc-01
+              address: 198.51.100.11:4000
+            exp_annotations:
+              summary: 'Sustained packet loss on mel-dc-01 from syd-dc-01 (10%)'
+              description: 'True network loss (UDP, no retransmission) above 5% for 10 minutes. The link is degraded but not fully down.'
+      - eval_time: 16m
+        alertname: SeverePacketLoss
+        exp_alerts: []
+
+  # 5. Security & integrity alerts: half-configured HMAC, clock skew, payload corruption, MTU drop.
+  - interval: 1m
+    input_series:
+      - series: 'link_up{source="syd-dc-01",target="mel-dc-01",address="198.51.100.11:4000"}'
+        values: '1+0x30'
+      - series: 'link_server_unauth_hmac_frames_total{source="syd-dc-01"}'
+        values: '0+60x30'
+      - series: 'link_server_clock_skew_seconds{source="syd-dc-01",client="198.51.100.11"}'
+        values: '26+0x30'
+      - series: 'link_probes_corrupted_total{source="syd-dc-01",target="mel-dc-01",address="198.51.100.11:4000"}'
+        values: '0+2x30'
+      - series: 'link_path_mtu_bytes{source="syd-dc-01",target="mel-dc-01",address="198.51.100.11:4000"}'
+        values: '1432x5 1360x25'
+      - series: 'link_mtu_probes_sent_total{source="syd-dc-01",target="mel-dc-01",address="198.51.100.11:4000"}'
+        values: '0+1x30'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: LinkMonitorReflectorUnauthenticated
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              source: syd-dc-01
+            exp_annotations:
+              summary: 'Bare 32-byte HMAC-shaped frames reaching syd-dc-01 which runs without -echo-secret'
+              description: 'A client is sending HMAC-authenticated (32-byte header) probes to this server, but the server runs without -echo-secret: the tag cannot be verified and the frames are accepted and echoed as ordinary bounded payload probes. The link reads healthy while reflector protection (SEC22) is silently absent — the allowlist is then the only control. Set -echo-secret on BOTH ends (see the Wire Protocol section of the README). Only the bare 32-byte frame is counted: a secret-less 24-byte header plus exactly 8 payload bytes has the same shape, and any other payload length is not counted at all, so a -payload deployment gets no signal from this alert.'
+      - eval_time: 25m
+        alertname: LinkClockSkewHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              source: syd-dc-01
+              client: 198.51.100.11
+            exp_annotations:
+              summary: 'Clock skew over 20s on syd-dc-01 for client 198.51.100.11'
+              description: 'The reflector sees this client''s clock more than 20s out — two-thirds of the 30s HMAC replay window — and has held that skew for 15m, so probes are already being dropped as replay before the window is fully crossed. Resynchronize NTP/W32Time on the client; the path itself is not implicated.'
+      - eval_time: 25m
+        alertname: LinkClockSkewCritical
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              source: syd-dc-01
+              client: 198.51.100.11
+            exp_annotations:
+              summary: 'Clock skew within 5s of the replay window on syd-dc-01 for client 198.51.100.11'
+              description: 'Observed skew is close to the 30s replay window, so probes from this client are being dropped as replay and its links read as down. Skew is the likeliest cause — fix NTP/W32Time on the client before investigating the link. Once the skew passes 30s this gauge freezes (see the note above); use ServerReplayDrops to keep seeing the drops.'
+      - eval_time: 25m
+        alertname: ProbeCorruption
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              source: syd-dc-01
+              target: mel-dc-01
+              address: 198.51.100.11:4000
+            exp_annotations:
+              summary: 'Corrupted probe payloads on mel-dc-01 from syd-dc-01'
+              description: 'Echoes returned with altered payload bytes. The round trip completed — link_up stays 1 and loss stays 0 — so silence here means healthy while corrupting. Only non-zero with -payload enabled; a rising count points at a faulty NIC, bad optics, or a memory-corrupting middlebox on the path.'
+      - eval_time: 25m
+        alertname: PathMtuDropped
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              source: syd-dc-01
+              target: mel-dc-01
+              address: 198.51.100.11:4000
+            exp_annotations:
+              summary: 'Path MTU dropped for mel-dc-01 from syd-dc-01'
+              description: 'The largest DF-probe frame that round-trips fell below its 24h baseline: the path stopped carrying full-size packets (VPN/tunnel MTU shrink or PMTUD breakage) while link_up remains 1 — the works-small-fails-big failure mode.'

@@ -48,8 +48,10 @@ jobs:
             exit 1
           fi
 
-      - name: Vet
-        run: go vet ./...
+      - name: Verify Go modules and vet
+        run: |
+          go mod verify
+          go vet ./...
 
       # The prober carries Windows-only files (winsock errno classification,
       # DF socket options, the service). This job runs on ubuntu, so Go never
@@ -119,6 +121,15 @@ jobs:
                   "link_ping_echo_secret": "",
                   "link_ping_echo_secret_old": "old-secret-123456",
               }),
+              ("site_name_metachar", False, {
+                  "link_ping_site_name": "syd;whoami",
+              }),
+              ("listen_metachar", False, {
+                  "link_ping_listen": ":4000;whoami",
+              }),
+              ("extra_args_quote", False, {
+                  "link_ping_extra_args": "-payload='64'",
+              }),
           ]
 
           for pb_path in ["deploy/ansible/playbook.yml", "deploy/ansible/mesh.yml"]:
@@ -140,6 +151,7 @@ jobs:
                   for cname, expect_ok, overrides in cases:
                       base_vars = {
                           "link_ping_mode": "both",
+                          "link_ping_listen": ":4000",
                           "link_ping_allow": "192.0.2.1",
                           "link_ping_allow_from_targets": True,
                           "link_ping_metrics_listen": "127.0.0.1:2112",
@@ -193,6 +205,7 @@ jobs:
         run: |
           sh -n deploy/mesh/pull-config.sh
           sh -n installer/windows/sign-windows.sh
+          sh -n installer/windows/gen-versioninfo.sh
 
       - name: Validate PowerShell scripts
         shell: pwsh
@@ -234,6 +247,7 @@ jobs:
           tar xzf "$PROM_TGZ" --strip-components=1 \
             prometheus-3.14.0.linux-amd64/promtool
           ./promtool check rules rules/link-monitor.yml
+          ./promtool test rules rules/link-monitor.test.yml
 
       # Grafana dashboard lint: JSON validity, v2 required fields, panel
       # title/description/units, counter aggregation, PromQL parse. Style
@@ -259,8 +273,8 @@ jobs:
           # file is silently replaced on CI (matches the member-only pattern
           # the promtool step above already uses).
           tar xzf "$LINT_TGZ" dashboard-linter
-          ./dashboard-linter lint -c .github/dashboard-linter.yaml \
-            --strict grafana-dashboard.json grafana-dashboard-detail.json
+          ./dashboard-linter lint -c .github/dashboard-linter.yaml --strict grafana-dashboard.json
+          ./dashboard-linter lint -c .github/dashboard-linter.yaml --strict grafana-dashboard-detail.json
 
       # Fail the build on reachable stdlib/dependency vulnerabilities
       # (the /metrics HTTP server keeps net/http reachable in every mode).
@@ -281,6 +295,129 @@ jobs:
 
       - name: Build
         run: go build -v ./...
+
+      # Real-world kernel network impairment test (Linux netns + tc netem):
+      # runs the actual compiled binary over a veth pair with real 20ms±4ms
+      # kernel delay and 15% packet loss, HMAC-SHA256 auth, and 128B payload
+      # validation, then asserts /metrics reports accurate RTT, loss, and
+      # link_up without fabricating errors.
+      - name: Real-world Linux netem link impairment E2E
+        run: |
+          set -euo pipefail
+          go build -o ./link_ping_prometheus_e2e .
+          SECRET="ci-netem-test-secret-0123456789abcdef"
+          cleanup() {
+            sudo kill "${SRV_PID:-}" "${CLI_PID:-}" 2>/dev/null || true
+            sudo ip netns del lpp-srv 2>/dev/null || true
+            sudo ip netns del lpp-cli 2>/dev/null || true
+            rm -f ./link_ping_prometheus_e2e /tmp/lpp-netem-cli.metrics /tmp/lpp-netem-srv.metrics
+          }
+          trap cleanup EXIT
+
+          sudo ip netns add lpp-srv
+          sudo ip netns add lpp-cli
+          sudo ip link add veth-srv type veth peer name veth-cli
+          sudo ip link set veth-srv netns lpp-srv
+          sudo ip link set veth-cli netns lpp-cli
+          sudo ip -n lpp-srv addr add 10.200.0.1/30 dev veth-srv
+          sudo ip -n lpp-cli addr add 10.200.0.2/30 dev veth-cli
+          sudo ip -n lpp-srv link set lo up && sudo ip -n lpp-srv link set veth-srv up
+          sudo ip -n lpp-cli link set lo up && sudo ip -n lpp-cli link set veth-cli up
+
+          # Inject real kernel latency, jitter, and packet loss on the client egress.
+          sudo ip netns exec lpp-cli tc qdisc add dev veth-cli root netem delay 20ms 4ms loss 15%
+
+          sudo ip netns exec lpp-srv env LINK_PING_ECHO_SECRET="$SECRET" \
+            ./link_ping_prometheus_e2e -mode=server -listen=10.200.0.1:4000 \
+            -allow=10.200.0.2 -source=netem-srv -metrics=127.0.0.1:2112 &
+          SRV_PID=$!
+          sleep 0.5
+
+          sudo ip netns exec lpp-cli env LINK_PING_ECHO_SECRET="$SECRET" \
+            ./link_ping_prometheus_e2e -mode=client -target=10.200.0.1:4000 \
+            -source=netem-cli -payload=128 -interval=50ms -timeout=500ms \
+            -mtu-sweep=0 -metrics=127.0.0.1:2113 &
+          CLI_PID=$!
+
+          # Let ~120 probes flow across the impaired kernel link.
+          sleep 6
+          sudo ip netns exec lpp-cli curl -fsS http://127.0.0.1:2113/metrics > /tmp/lpp-netem-cli.metrics
+          sudo ip netns exec lpp-srv curl -fsS http://127.0.0.1:2112/metrics > /tmp/lpp-netem-srv.metrics
+
+          python3 - <<'PY'
+          import re
+
+          def metric(text, name):
+              m = re.search(rf'^{re.escape(name)}(?:\{{[^}}]*\}})?\s+([0-9eE.+-]+)$', text, re.M)
+              assert m, f"missing metric {name}"
+              return float(m.group(1))
+
+          cli = open('/tmp/lpp-netem-cli.metrics').read()
+          srv = open('/tmp/lpp-netem-srv.metrics').read()
+
+          up = metric(cli, 'link_up')
+          sent = metric(cli, 'link_probes_sent_total')
+          timed_out = metric(cli, 'link_probes_timed_out_total')
+          rtt_count = metric(cli, 'link_rtt_seconds_count')
+          srtt = metric(cli, 'link_rtt_srtt_seconds')
+          loss_pct = 100.0 * timed_out / sent
+
+          print(f"netem E2E: up={up} sent={sent} rtt_count={rtt_count} timed_out={timed_out} loss={loss_pct:.1f}% srtt={srtt*1000:.1f}ms")
+          assert up == 1.0, f"expected link_up=1, got {up}"
+          assert sent >= 50, f"expected >=50 probes sent, got {sent}"
+          assert 2.0 <= loss_pct <= 45.0, f"expected netem 15% loss in [2%, 45%], got {loss_pct:.1f}%"
+          assert 0.012 <= srtt <= 0.150, f"expected netem ~20ms SRTT in [12ms, 150ms], got {srtt*1000:.1f}ms"
+          assert 'link_server_probes_dropped_total{reason="hmac",source="netem-srv"} 0' in srv, "unexpected HMAC drops"
+          assert 'link_server_probes_dropped_total{reason="replay",source="netem-srv"} 0' in srv, "unexpected replay drops"
+          print("Linux tc netem real-world E2E PASSED")
+          PY
+
+      # Verify the shipped scratch Dockerfile builds and serves /healthz + /readyz.
+      - name: Smoke-test scratch Docker image
+        run: |
+          set -euo pipefail
+          STAGE=$(mktemp -d)
+          trap 'docker rm -f lpp-ci-smoke 2>/dev/null || true; rm -rf "$STAGE"' EXIT
+          mkdir -p "$STAGE/linux/amd64"
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" \
+            -o "$STAGE/linux/amd64/link_ping_prometheus" .
+          cp Dockerfile "$STAGE/Dockerfile"
+          docker build --platform linux/amd64 -t link_ping_prometheus:ci-smoke "$STAGE"
+          docker run -d --name lpp-ci-smoke --network=host link_ping_prometheus:ci-smoke \
+            -mode=probe -metrics=127.0.0.1:2119
+          for i in $(seq 1 15); do
+            if curl -fsS http://127.0.0.1:2119/healthz | grep -qx ok; then
+              break
+            fi
+            sleep 0.5
+          done
+          curl -fsS http://127.0.0.1:2119/healthz | grep -qx ok
+          curl -fsS http://127.0.0.1:2119/readyz | grep -qx ok
+          echo "Scratch Docker image smoke test PASSED"
+
+  # Native macOS test job: exercises unprivileged SOCK_DGRAM ICMP probing
+  # (icmp_darwin.go) and launchd service bridging (manager_darwin.go) on real
+  # macOS hardware rather than cross-compile-only checks.
+  test-macos:
+    name: Test (macos)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version: "1.27.5"
+          cache: false
+
+      - name: Vet and Test (race detector)
+        run: |
+          go vet ./...
+          go test -count=1 -race -timeout 20m -v ./...
 
   # Native Windows test job — the ubuntu job above only CROSS-compiles the
   # windows-only files (GOOS=windows vet/build never executes them), so

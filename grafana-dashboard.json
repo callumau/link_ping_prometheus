@@ -119,11 +119,16 @@
     },
     "links": [
       {
-        "title": "Link Detail (Drilldown)",
-        "type": "link",
-        "url": "/d/link-monitor-detail",
+        "asDropdown": false,
+        "icon": "external link",
+        "includeVars": false,
         "keepTime": true,
-        "includeVars": false
+        "tags": [],
+        "targetBlank": false,
+        "title": "Link Detail (Drilldown)",
+        "tooltip": "",
+        "type": "link",
+        "url": "/d/link-monitor-detail"
       }
     ],
     "variables": [

@@ -118,11 +118,16 @@
     },
     "links": [
       {
-        "title": "\u2190 Back to Fleet Overview",
-        "type": "link",
-        "url": "/d/link-monitor-fleet?${__url_time_range}",
+        "asDropdown": false,
+        "icon": "external link",
+        "includeVars": false,
         "keepTime": true,
-        "includeVars": false
+        "tags": [],
+        "targetBlank": false,
+        "title": "\u2190 Back to Fleet Overview",
+        "tooltip": "",
+        "type": "link",
+        "url": "/d/link-monitor-fleet?${__url_time_range}"
       }
     ],
     "variables": [
