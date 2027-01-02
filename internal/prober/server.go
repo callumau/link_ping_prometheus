@@ -81,15 +81,8 @@ func RunServer(ctx context.Context, addr string, source string, allowed *Allowli
 	slog.Info("Echo server listening (UDP)", "addr", addr)
 
 	// Close the socket on cancellation; the close is idempotent.
-	serveDone := make(chan struct{})
-	defer close(serveDone)
-	go func() {
-		select {
-		case <-ctx.Done():
-			pc.Close()
-		case <-serveDone:
-		}
-	}()
+	stopClose := context.AfterFunc(ctx, func() { _ = pc.Close() })
+	defer stopClose()
 
 	if err := ServePacketConn(ctx, pc, source, allowed, echoSecret, echoSecretOld...); err != nil {
 		return err

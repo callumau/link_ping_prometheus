@@ -58,10 +58,11 @@ func TestReaderDiscardsOutOfWindowSequences(t *testing.T) {
 		ctx:          ctx,
 		conn:         conn,
 		cfg:          Config{},
-		respCh:       make(chan response, 4),
+		respQ:        newResponseQueue(4),
 		done:         make(chan struct{}),
 		readerDone:   make(chan struct{}),
 		logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
+		epoch:        time.Now(),
 		expectedSize: probeHeaderSize(""),
 	}
 	l.maxSentSeq.Store(5)
@@ -80,28 +81,32 @@ func TestReaderDiscardsOutOfWindowSequences(t *testing.T) {
 		conn.ch <- filterTestFrame(2, uint64(i+1))
 	}
 	time.Sleep(100 * time.Millisecond)
-	select {
-	case resp := <-l.respCh:
-		t.Fatalf("out-of-window frame reached respCh: %+v", resp)
-	default:
+	if got := l.respQ.drain(nil); len(got) != 0 {
+		t.Fatalf("out-of-window frame reached respQ: %+v", got)
 	}
 
 	// A legitimate in-window echo must still arrive cleanly.
 	conn.ch <- filterTestFrame(4, 12345)
-	select {
-	case resp := <-l.respCh:
-		if resp.seq != 4 || resp.ts != 12345 {
-			t.Fatalf("legitimate echo = seq %d ts %d, want seq 4 ts 12345", resp.seq, resp.ts)
+	deadline := time.Now().Add(2 * time.Second)
+	var got []response
+	for time.Now().Before(deadline) {
+		got = l.respQ.drain(got)
+		if len(got) > 0 {
+			break
 		}
-		if resp.corrupted {
-			t.Fatal("legitimate echo marked corrupted")
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("legitimate in-window echo did not arrive")
+		time.Sleep(5 * time.Millisecond)
 	}
-	select {
-	case resp := <-l.respCh:
-		t.Fatalf("unexpected extra response: %+v", resp)
-	default:
+	if len(got) != 1 {
+		t.Fatalf("legitimate in-window echo produced %d responses, want 1", len(got))
+	}
+	resp := got[0]
+	if resp.seq != 4 || resp.ts != 12345 {
+		t.Fatalf("legitimate echo = seq %d ts %d, want seq 4 ts 12345", resp.seq, resp.ts)
+	}
+	if resp.corrupted {
+		t.Fatal("legitimate echo marked corrupted")
+	}
+	if extra := l.respQ.drain(nil); len(extra) != 0 {
+		t.Fatalf("unexpected extra responses: %+v", extra)
 	}
 }

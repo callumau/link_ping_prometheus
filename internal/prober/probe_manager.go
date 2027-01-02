@@ -351,6 +351,7 @@ func (m *ProbeManager) Handler(gzip bool) http.Handler {
 		entryMetrics := newIsolatedTargetMetrics(reg, m.baseCfg.Source, tg)
 		entryMetrics.status = m.baseCfg.Status
 		entryMetrics.name = statusName
+		entryMetrics.statusSlot = m.baseCfg.Status.Slot(statusName)
 		// Never-closed marker: the loop always treats entry exit as restart, so
 		// cleanup drains responses and flushes pending probes into timed_out
 		// before decrementing inflight (keeping the sent/rtt/timed_out balance).

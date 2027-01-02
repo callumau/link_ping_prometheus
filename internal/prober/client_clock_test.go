@@ -105,3 +105,45 @@ func TestProbeExpired(t *testing.T) {
 		})
 	}
 }
+
+// TestMonotonicOffsetHelpers directly pins rttSecondsMono and probeExpiredMono,
+// the pointer-free offset functions called on the live echo-loop hot path.
+func TestMonotonicOffsetHelpers(t *testing.T) {
+	sent := int64(500 * time.Millisecond)
+	recv := sent + int64(37*time.Millisecond)
+
+	if got, ok := rttSecondsMono(sent, recv, 0, 0); !ok || math.Abs(got-0.037) > 1e-9 {
+		t.Errorf("rttSecondsMono forward = (%v, %v), want (0.037, true)", got, ok)
+	}
+	if got, ok := rttSecondsMono(sent, sent, 0, 0); !ok || got != 0 {
+		t.Errorf("rttSecondsMono zero = (%v, %v), want (0, true)", got, ok)
+	}
+	if got, ok := rttSecondsMono(sent, sent-int64(time.Millisecond), 0, 0); ok || got != 0 {
+		t.Errorf("rttSecondsMono negative = (%v, %v), want (0, false)", got, ok)
+	}
+	if got, ok := rttSecondsMono(sent, recv, 1, 2); !ok || got != qpcSeconds(1) {
+		t.Errorf("rttSecondsMono QPC preferred = (%v, %v), want (%v, true)", got, ok, qpcSeconds(1))
+	}
+	if got, ok := rttSecondsMono(sent, recv, 2, 1); !ok || math.Abs(got-0.037) > 1e-9 {
+		t.Errorf("rttSecondsMono backwards QPC fallback = (%v, %v), want (0.037, true)", got, ok)
+	}
+
+	timeout := 300 * time.Millisecond
+	nowMono := int64(time.Second)
+	for _, tc := range []struct {
+		name     string
+		sentMono int64
+		want     bool
+	}{
+		{"inside timeout", nowMono - int64(50*time.Millisecond), false},
+		{"exact boundary", nowMono - int64(timeout), false},
+		{"past timeout", nowMono - int64(timeout) - 1, true},
+		{"future sentMono", nowMono + int64(time.Minute), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := probeExpiredMono(nowMono, tc.sentMono, timeout); got != tc.want {
+				t.Errorf("probeExpiredMono(%d, %d, %v) = %v, want %v", nowMono, tc.sentMono, timeout, got, tc.want)
+			}
+		})
+	}
+}

@@ -29,10 +29,11 @@ type targetMetrics struct {
 	internalReaderDead prometheus.Counter
 	internalDialRetry  prometheus.Counter
 	// name/addr/protocol label the /status snapshot; status receives it (nil-safe).
-	name     string
-	addr     string
-	protocol string
-	status   *StatusRegistry
+	name       string
+	addr       string
+	protocol   string
+	status     *StatusRegistry
+	statusSlot *statusSlot
 }
 
 // newTargetMetrics resolves (creating) the series for one target.
@@ -82,7 +83,7 @@ func emitTargetStatus(m targetMetrics, state *probeLoopState, stats *AdaptiveSta
 			lastEchoAge = 0
 		}
 	}
-	m.status.Update(TargetStatus{
+	ts := TargetStatus{
 		Name:               m.name,
 		Address:            m.addr,
 		Protocol:           m.protocol,
@@ -97,7 +98,12 @@ func emitTargetStatus(m targetMetrics, state *probeLoopState, stats *AdaptiveSta
 		SocketAgeSeconds:   socketAge,
 		PathMTUBytes:       int(state.pathMTU.Load()),
 		LastEchoAgeSeconds: lastEchoAge,
-	})
+	}
+	if m.statusSlot != nil {
+		m.statusSlot.Update(ts)
+	} else {
+		m.status.Update(ts)
+	}
 }
 
 // deleteTargetSeries withdraws every client-side series for a target REMOVED from

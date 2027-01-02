@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"fmt"
 	"net"
 	"net/netip"
+	"runtime"
 	"testing"
 	"time"
 
@@ -539,5 +541,136 @@ func BenchmarkServerUDPLoopbackEcho(b *testing.B) {
 		if n != len(buf) {
 			b.Fatalf("echo size = %d, want %d", n, len(buf))
 		}
+	}
+}
+
+// BenchmarkResponseQueue_PushDrain measures the steady-state reader-to-loop
+// handoff: one pointer-free response pushed and drained per iteration. It must
+// stay at 0 allocs/op (the queue reuses its ring buffer).
+func BenchmarkResponseQueue_PushDrain(b *testing.B) {
+	q := newResponseQueue(maxPendingWindow)
+	never := make(chan struct{})
+	b.ReportAllocs()
+	var sum uint64
+	var dst []response
+	for i := 0; b.Loop(); i++ {
+		if !q.push(response{seq: uint64(i)}, never, never) {
+			b.Fatal("push rejected on a non-full queue")
+		}
+		dst = q.drain(dst)
+		if len(dst) != 1 {
+			b.Fatalf("drained %d responses, want 1", len(dst))
+		}
+		sum += dst[0].seq
+	}
+	benchSink = sum
+}
+
+// BenchmarkStatusRegistrySlotUpdate measures a probe loop's per-interval
+// /status publish through its cached slot: one per-slot mutex, no registry lock
+// and no label-map lookups, so 0 allocs/op.
+func BenchmarkStatusRegistrySlotUpdate(b *testing.B) {
+	reg := NewStatusRegistry()
+	sl := reg.Slot("bench-target")
+	ts := TargetStatus{Name: "bench-target", Address: "127.0.0.1:4000", SocketAgeSeconds: 1}
+	b.ReportAllocs()
+	for b.Loop() {
+		sl.Update(ts)
+	}
+	benchSink = uint64(reg.readyCount.Load())
+}
+
+// BenchmarkStatusRegistryAnyReady_250Targets measures /readyz's check over a
+// 250-target registry: lock-free O(1) via readyCount, 0 allocs/op, independent
+// of target count.
+func BenchmarkStatusRegistryAnyReady_250Targets(b *testing.B) {
+	reg := NewStatusRegistry()
+	for i := range 250 {
+		name := fmt.Sprintf("t%03d", i)
+		reg.Slot(name).Update(TargetStatus{Name: name, SocketAgeSeconds: 1})
+	}
+	b.ReportAllocs()
+	var ready bool
+	for b.Loop() {
+		ready = reg.AnyReady()
+	}
+	if !ready {
+		b.Fatal("AnyReady reported false with a ready target")
+	}
+	benchSink = 1
+}
+
+// TestLargeTargetListFootprint pins the per-target memory and goroutine scale
+// of a 250-target fleet with the common production shape (adaptive RTO, MTU
+// sweep, HMAC). The old design cost a 56KB eager response channel plus idle
+// cancel-watcher goroutines per target; goroutines must stay <= 3.4/target and
+// heap_alloc_kb must remain lean (far below the old 14MB channel floor alone).
+func TestLargeTargetListFootprint(t *testing.T) {
+	InitMetrics()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	addr := wbRealEchoServer(t, ctx, benchSecret)
+	const count = 250
+	targets := make([]Target, 0, count)
+	for i := range count {
+		targets = append(targets, Target{
+			Name:    fmt.Sprintf("scale_%03d", i),
+			Address: addr,
+		})
+	}
+	t.Cleanup(func() {
+		for _, tg := range targets {
+			deleteTargetSeries("scale", tg)
+		}
+	})
+
+	reg := NewStatusRegistry()
+	cfg := Config{
+		Source:       "scale",
+		Targets:      targets,
+		Adaptive:     true,
+		BaseInterval: 200 * time.Millisecond,
+		BaseTimeout:  1 * time.Second,
+		EchoSecret:   benchSecret,
+		HmacCoverage: HMACFullFrameCoverage,
+		MTUSweep:     5 * time.Minute,
+		Status:       reg,
+	}
+
+	// Let any test-runtime goroutines settle before the baseline sample.
+	time.Sleep(50 * time.Millisecond)
+	baseGoroutines := runtime.NumGoroutine()
+
+	done := make(chan error, 1)
+	go func() { done <- RunClient(ctx, cfg) }()
+	time.Sleep(500 * time.Millisecond)
+
+	var ms runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&ms)
+	goroutinesDelta := runtime.NumGoroutine() - baseGoroutines
+	heapAllocKB := ms.HeapAlloc / 1024
+	heapInuseKB := ms.HeapInuse / 1024
+	t.Logf("goroutines_delta=%d heap_alloc_kb=%d heap_inuse_kb=%d heap_objects=%d",
+		goroutinesDelta, heapAllocKB, heapInuseKB, ms.HeapObjects)
+
+	if goroutinesDelta > 850 {
+		t.Errorf("goroutines_delta = %d, want <= 850 (<= 3.4/target; old design was ~5.0/target)", goroutinesDelta)
+	}
+	// The old eager 1000-slot response channel alone was ~56KB/target, ~14MB for
+	// this fleet; the lean shape must stay well under that with full metrics.
+	if heapAllocKB > 12*1024 {
+		t.Errorf("heap_alloc_kb = %d, want <= %d (old eager channels alone were ~%d)", heapAllocKB, 12*1024, 250*56)
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("RunClient returned error: %v", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("RunClient did not stop within 15s")
 	}
 }

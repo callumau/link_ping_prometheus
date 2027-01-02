@@ -72,14 +72,22 @@ func (c *readFailConn) Read([]byte) (int, error) {
 	return 0, errors.New("injected persistent UDP read error")
 }
 
-// firstDeadlineOKConn wraps a real UDP conn and lets the FIRST
-// SetReadDeadline through, failing every subsequent call. The reader thus
-// delivers one real echo into respCh and then dies on the bounded
-// deadline-failure path while that echo is still buffered — the setup for
-// the reader-death drain test.
+// firstDeadlineOKConn wraps a real UDP conn and lets the FIRST Read and FIRST
+// SetReadDeadline succeed, then fails subsequent Reads/SetReadDeadlines. The
+// reader thus delivers one real echo into the response queue and immediately
+// exits on the bounded failure path while that echo is still buffered — even
+// when SetReadDeadline is cached across reads.
 type firstDeadlineOKConn struct {
 	net.Conn
-	calls atomic.Int64
+	calls     atomic.Int64
+	readCalls atomic.Int64
+}
+
+func (c *firstDeadlineOKConn) Read(b []byte) (int, error) {
+	if c.readCalls.Add(1) == 1 {
+		return c.Conn.Read(b)
+	}
+	return 0, errors.New("injected Read failure after first echo")
 }
 
 func (c *firstDeadlineOKConn) SetReadDeadline(t time.Time) error {

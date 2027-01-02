@@ -28,7 +28,11 @@ func runMTUSweep(ctx context.Context, t Target, cfg Config, m targetMetrics, sta
 	headerSize := probeHeaderSize(cfg.EchoSecret)
 	var warnedDF bool
 	var warnedDSCP bool
-	buf := make([]byte, MaxDatagramSize)
+	// One reusable HMAC state across every sweep of this target.
+	var mac *probeMACer
+	if cfg.EchoSecret != "" {
+		mac = newProbeMACer(cfg.EchoSecret)
+	}
 	// connMu lets the cancellation watcher close the socket from its goroutine.
 	var (
 		connMu sync.Mutex
@@ -44,19 +48,12 @@ func runMTUSweep(ctx context.Context, t Target, cfg Config, m targetMetrics, sta
 			_ = c.Close()
 		}
 	}
-	// ONE watcher for the sweep lifetime: closing the socket unblocks a DF send or
-	// read, keeping probeTarget's join inside stragglerStopTimeout.
-	watchDone := make(chan struct{})
+	// Closing the socket unblocks a DF send or read, keeping probeTarget's join
+	// inside stragglerStopTimeout; AfterFunc avoids an idle watcher goroutine.
+	stopWatch := context.AfterFunc(ctx, retire)
 	defer func() {
-		close(watchDone)
+		stopWatch()
 		retire()
-	}()
-	go func() {
-		select {
-		case <-ctx.Done():
-			retire()
-		case <-watchDone:
-		}
 	}()
 	for {
 		select {
@@ -108,7 +105,11 @@ func runMTUSweep(ctx context.Context, t Target, cfg Config, m targetMetrics, sta
 			connMu.Unlock()
 			conn = c
 		}
-		largest, ok := sweepOnce(ctx, conn, cfg, m, state, buf)
+		largest, ok := func() (int, bool) {
+			bufPtr := mtuBufPool.Get().(*[]byte)
+			defer mtuBufPool.Put(bufPtr)
+			return sweepOnceWithMAC(ctx, conn, cfg, m, state, *bufPtr, mac)
+		}()
 		if ok {
 			// Header + payload; add IP/UDP overhead elsewhere for interface MTUs.
 			frame := int64(headerSize + largest)
@@ -209,20 +210,31 @@ const mtuMaxReadErrors = 3
 // mtuReadArm bounds one read arm so cancellation is honored.
 const mtuReadArm = 500 * time.Millisecond
 
+// mtuBufPool pools idle MTU sweep buffers: a 1500-byte slice is only needed
+// during a sweep, not across the (typically 5-minute) sleep between them.
+var mtuBufPool = sync.Pool{New: func() any {
+	b := make([]byte, MaxDatagramSize)
+	return &b
+}}
+
 // sweepOnce binary-searches [0, MaxPayloadBytes] for the largest echoing payload.
 // A failed size is retried once, or one drop on a lossy path would converge below
-// the real MTU and flap the gauge.
+// the real MTU and flap the gauge. Tests call this form; production reuses one
+// probeMACer via sweepOnceWithMAC.
 func sweepOnce(ctx context.Context, conn net.Conn, cfg Config, m targetMetrics, state *probeLoopState, buf []byte) (int, bool) {
+	var mac *probeMACer
+	if cfg.EchoSecret != "" {
+		mac = newProbeMACer(cfg.EchoSecret)
+	}
+	return sweepOnceWithMAC(ctx, conn, cfg, m, state, buf, mac)
+}
+
+func sweepOnceWithMAC(ctx context.Context, conn net.Conn, cfg Config, m targetMetrics, state *probeLoopState, buf []byte, mac *probeMACer) (int, bool) {
 	deadline := mtuDeadline(cfg, state)
 	headerSize := probeHeaderSize(cfg.EchoSecret)
 	// Upper half of uint64: sweep sequences never collide with the main loop's.
 	const mtuSeqBase uint64 = 1 << 63
 	seq := mtuSeqBase
-	// One reusable HMAC state for this goroutine.
-	var mac *probeMACer
-	if cfg.EchoSecret != "" {
-		mac = newProbeMACer(cfg.EchoSecret)
-	}
 	// sent maps each sequence this sweep wrote to its timestamp.
 	sent := make(map[uint64]uint64)
 

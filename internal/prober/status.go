@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -35,15 +36,28 @@ type TargetStatus struct {
 }
 
 // StatusRegistry collects per-target live state; updates are per interval, so one
-// mutex is plenty.
+// mutex is plenty. Lock hierarchy: r.mu -> sl.mu; sl.Update only locks sl.mu and
+// AnyReady locks nothing.
 type StatusRegistry struct {
-	mu      sync.Mutex
-	targets map[string]TargetStatus
-	version string
+	mu         sync.Mutex
+	targets    map[string]*statusSlot
+	version    string
+	readyCount atomic.Int32
+}
+
+// statusSlot is one target's mutable status. A per-target handle lets the probe
+// loop publish without contending on the registry-wide mutex.
+type statusSlot struct {
+	reg       *StatusRegistry
+	mu        sync.Mutex
+	status    TargetStatus
+	published bool
+	ready     bool
+	removed   bool
 }
 
 func NewStatusRegistry() *StatusRegistry {
-	return &StatusRegistry{targets: make(map[string]TargetStatus)}
+	return &StatusRegistry{targets: make(map[string]*statusSlot)}
 }
 
 // SetVersion stores the build version reported by /status; nil-receiver safe.
@@ -66,19 +80,53 @@ func (r *StatusRegistry) Version() string {
 	return r.version
 }
 
-// Update stores a snapshot keyed by target name; nil-receiver safe.
-func (r *StatusRegistry) Update(s TargetStatus) {
+// Slot returns the stable per-target status slot, creating it if needed;
+// nil-receiver safe.
+func (r *StatusRegistry) Slot(name string) *statusSlot {
 	if r == nil {
-		return
+		return nil
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if sl, ok := r.targets[name]; ok {
+		return sl
+	}
+	sl := &statusSlot{reg: r}
+	r.targets[name] = sl
+	return sl
+}
+
+// Update stores a snapshot; nil-safe. Locks only sl.mu.
+func (sl *statusSlot) Update(s TargetStatus) {
+	if sl == nil {
+		return
+	}
+	sl.mu.Lock()
+	defer sl.mu.Unlock()
+	if sl.removed {
+		return
+	}
 	// Preserve the straggler flag against a racing snapshot: a wedged loop never
 	// emits again, so /status would read it as healthy.
-	if prev, ok := r.targets[s.Name]; ok && prev.Straggler {
+	if sl.status.Straggler {
 		s.Straggler = true
 	}
-	r.targets[s.Name] = s
+	newReady := s.SocketAgeSeconds > 0 && !s.Straggler
+	if newReady != sl.ready {
+		sl.ready = newReady
+		if newReady {
+			sl.reg.readyCount.Add(1)
+		} else {
+			sl.reg.readyCount.Add(-1)
+		}
+	}
+	sl.status = s
+	sl.published = true
+}
+
+// Update stores a snapshot keyed by target name; nil-receiver safe.
+func (r *StatusRegistry) Update(s TargetStatus) {
+	r.Slot(s.Name).Update(s)
 }
 
 // MarkStraggler flips the Straggler flag; nil-receiver safe.
@@ -88,9 +136,27 @@ func (r *StatusRegistry) MarkStraggler(name string, straggler bool) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if s, ok := r.targets[name]; ok {
-		s.Straggler = straggler
-		r.targets[name] = s
+	sl, ok := r.targets[name]
+	if !ok {
+		return
+	}
+	sl.mu.Lock()
+	defer sl.mu.Unlock()
+	if sl.removed {
+		return
+	}
+	sl.status.Straggler = straggler
+	if !sl.published {
+		return
+	}
+	newReady := sl.status.SocketAgeSeconds > 0 && !sl.status.Straggler
+	if newReady != sl.ready {
+		sl.ready = newReady
+		if newReady {
+			r.readyCount.Add(1)
+		} else {
+			r.readyCount.Add(-1)
+		}
 	}
 }
 
@@ -101,28 +167,24 @@ func (r *StatusRegistry) Remove(name string) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	sl, ok := r.targets[name]
+	if !ok {
+		return
+	}
 	delete(r.targets, name)
+	sl.mu.Lock()
+	defer sl.mu.Unlock()
+	sl.removed = true
+	if sl.ready {
+		sl.ready = false
+		r.readyCount.Add(-1)
+	}
 }
 
 // AnyReady reports whether any target holds a working socket (what /readyz
-// answers). Iterates in place: /readyz is uncapped, so per-request copies would
-// be real garbage.
+// answers). Lock-free O(1) via the ready count maintained by the slots.
 func (r *StatusRegistry) AnyReady() bool {
-	if r == nil {
-		return false
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for _, s := range r.targets {
-		// Nothing probes a straggler, so it must not hold readiness up.
-		if s.Straggler {
-			continue
-		}
-		if s.SocketAgeSeconds > 0 {
-			return true
-		}
-	}
-	return false
+	return r != nil && r.readyCount.Load() > 0
 }
 
 func (r *StatusRegistry) Snapshot() []TargetStatus {
@@ -132,8 +194,12 @@ func (r *StatusRegistry) Snapshot() []TargetStatus {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	out := make([]TargetStatus, 0, len(r.targets))
-	for _, s := range r.targets {
-		out = append(out, s)
+	for _, sl := range r.targets {
+		sl.mu.Lock()
+		if sl.published && !sl.removed {
+			out = append(out, sl.status)
+		}
+		sl.mu.Unlock()
 	}
 	slices.SortFunc(out, func(a, b TargetStatus) int { return cmp.Compare(a.Name, b.Name) })
 	return out

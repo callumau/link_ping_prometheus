@@ -132,9 +132,19 @@
             <tr><td>Wire HMAC header digest (<code>probeMACer.digestHeader</code>)</td><td><code>~169 ns/op</code></td><td><code>0 B/op · 0 allocs/op</code></td></tr>
             <tr><td>Build 128 B payload probe frame with full-frame HMAC</td><td><code>~283 ns/op</code></td><td><code>0 B/op · 0 allocs/op</code></td></tr>
             <tr><td>Real kernel UDP loopback echo round-trip (<code>*net.UDPConn</code>)</td><td><code>~17 µs/op</code></td><td><code>0 allocs/op</code></td></tr>
+            <tr><td>Response queue push + drain (dynamic 16→1,000 pointer-free buffer)</td><td><code>~21–23 ns/op</code></td><td><code>0 B/op · 0 allocs/op</code></td></tr>
+            <tr><td>Per-tick status publish (<code>StatusSlot.Update</code>, zero global lock)</td><td><code>~9–10 ns/op</code></td><td><code>0 B/op · 0 allocs/op</code></td></tr>
+            <tr><td><code>/readyz</code> readiness check across 250 targets (<code>AnyReady</code>)</td><td><code>&lt;1 ns/op</code></td><td><code>0 B/op · 0 allocs/op</code></td></tr>
           </tbody>
         </table>
       </div>
+      <p>
+        At scale (<strong>250 active UDP targets</strong>, <code>-adaptive=true</code>, <code>-mtu-sweep=5m</code>,
+        full-frame HMAC — pinned by <code>TestLargeTargetListFootprint</code>), dynamic pointer-free response buffers,
+        pooled idle MTU buffers, <code>context.AfterFunc</code> cancellation, cached reader deadlines, and per-slot
+        status tracking hold steady-state footprint to <strong>~6.8–7.1 MiB live heap</strong> (down from ~20 MiB with
+        eager 1,000-slot channels) and <strong>3.0 goroutines per target</strong> (down from 5.0).
+      </p>
 
       <h2 id="promql">5. Essential PromQL Recipes</h2>
       <div class="callout info">

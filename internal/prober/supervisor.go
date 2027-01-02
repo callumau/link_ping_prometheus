@@ -93,9 +93,8 @@ func (s *supervisor) markStraggler(name string, r runningTarget) {
 func (s *supervisor) releaseStraggler(name string) {
 	r, ok := s.stragglers[name]
 	delete(s.stragglers, name)
-	// Clear the flag even if the snapshot is gone.
-	s.cfg.Status.MarkStraggler(name, false)
 	if !ok {
+		s.cfg.Status.MarkStraggler(name, false)
 		return
 	}
 	w, wanted := targetByName(s.desired, name)
@@ -105,17 +104,25 @@ func (s *supervisor) releaseStraggler(name string) {
 		s.cfg.Status.Remove(name)
 	case w.Address != r.tg.Address || w.EffectiveProtocol() != r.tg.EffectiveProtocol():
 		deleteTargetSeries(s.cfg.Source, r.tg)
+		s.cfg.Status.Remove(name)
+	default:
+		s.cfg.Status.MarkStraggler(name, false)
 	}
 }
 
-// start spawns one probe loop carrying RunClient's Done channel.
+// start spawns one probe loop carrying RunClient's Done channel. Metric handles
+// and status slots are resolved synchronously so series and status handles exist
+// before start returns.
 func (s *supervisor) start(tg Target) {
+	m := newTargetMetrics(s.cfg.Source, tg)
+	m.status = s.cfg.Status
+	m.statusSlot = s.cfg.Status.Slot(tg.Name)
 	tctx, cancel := context.WithCancel(context.WithValue(s.ctx, runClientDoneKey{}, s.ctx.Done()))
 	r := runningTarget{tg: tg, cancel: cancel, done: make(chan struct{})}
 	s.live[tg.Name] = r
 	go func() {
 		defer close(r.done)
-		probeTarget(tctx, tg, s.cfg)
+		probeTargetWithMetrics(tctx, tg, s.cfg, m, nil)
 	}()
 }
 
@@ -180,7 +187,6 @@ func (s *supervisor) apply(targets []Target) {
 			continue
 		}
 		if _, ok := s.live[tg.Name]; !ok {
-			SeedMetrics(s.cfg.Source, []Target{tg})
 			s.start(tg)
 		}
 	}
@@ -331,7 +337,6 @@ func RunClient(ctx context.Context, cfg Config) error {
 
 	s := newSupervisor(ctx, cfg)
 	s.logConfigWarnings()
-	SeedMetrics(cfg.Source, cfg.Targets)
 	s.apply(cfg.Targets)
 
 	if cfg.ReloadSignal == nil && (cfg.ReloadInterval <= 0 || cfg.TargetsPath == "") {

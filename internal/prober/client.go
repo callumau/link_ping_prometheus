@@ -99,6 +99,9 @@ func probeTarget(ctx context.Context, t Target, cfg Config) {
 // handles. onFirstEcho, when non-nil, is invoked once when the first echo (or
 // corrupted echo) arrives.
 func probeTargetWithMetrics(ctx context.Context, t Target, cfg Config, m targetMetrics, onFirstEcho func()) {
+	if m.status != nil && m.statusSlot == nil {
+		m.statusSlot = m.status.Slot(m.name)
+	}
 	cfg.BaseInterval, cfg.BaseTimeout = t.EffectiveTiming(cfg)
 	logger := slog.With("target", t.Name, "address", t.Address)
 	stats := NewAdaptiveStats(cfg.BaseTimeout)
@@ -195,23 +198,35 @@ func probeTargetWithMetrics(ctx context.Context, t Target, cfg Config, m targetM
 
 // rttSeconds computes one RTT sample, preferring the Windows QPC pair.
 func rttSeconds(sentAt, recvAt time.Time, sentQPC, recvQPC uint64) (float64, bool) {
-	if sentQPC != 0 && recvQPC != 0 && recvQPC >= sentQPC {
-		return qpcSeconds(recvQPC - sentQPC), true
-	}
-	delta := recvAt.Sub(sentAt)
-	if delta < 0 {
-		return 0, false
-	}
-	return delta.Seconds(), true
+	return rttSecondsMono(0, int64(recvAt.Sub(sentAt)), sentQPC, recvQPC)
 }
 
 // probeExpired reports whether a probe exceeded its timeout; a future sentAt
 // counts as expired so entries never stick.
 func probeExpired(now, sentAt time.Time, timeout time.Duration) bool {
-	if now.Before(sentAt) {
+	return probeExpiredMono(int64(now.Sub(sentAt)), 0, timeout)
+}
+
+// rttSecondsMono is the pointer-free twin of rttSeconds, operating on monotonic
+// nanosecond offsets from echoLoop.epoch.
+func rttSecondsMono(sentMono, recvMono int64, sentQPC, recvQPC uint64) (float64, bool) {
+	if sentQPC != 0 && recvQPC != 0 && recvQPC >= sentQPC {
+		return qpcSeconds(recvQPC - sentQPC), true
+	}
+	delta := recvMono - sentMono
+	if delta < 0 {
+		return 0, false
+	}
+	return time.Duration(delta).Seconds(), true
+}
+
+// probeExpiredMono is the pointer-free twin of probeExpired; a future send
+// instant counts as expired so entries never stick.
+func probeExpiredMono(nowMono, sentMono int64, timeout time.Duration) bool {
+	if nowMono < sentMono {
 		return true
 	}
-	return now.Sub(sentAt) > timeout
+	return time.Duration(nowMono-sentMono) > timeout
 }
 
 type echoLoop struct {
@@ -223,10 +238,11 @@ type echoLoop struct {
 	state  *probeLoopState
 	logger *slog.Logger
 
-	respCh     chan response
-	done       chan struct{}
+	respQ    *responseQueue
+	done     chan struct{}
+	drainBuf []response
+
 	readerDone chan struct{}
-	loopDone   chan struct{}
 
 	pending          map[uint64]sentStamp
 	pendingHighWater int
@@ -237,6 +253,7 @@ type echoLoop struct {
 	mac              *probeMACer
 	buf              []byte
 	started          time.Time
+	epoch            time.Time
 	expectedSize     int
 	onFirstEcho      func()
 	firstEchoSeen    bool
@@ -264,6 +281,7 @@ func newEchoLoop(
 	if len(onFirstEcho) > 0 {
 		firstEcho = onFirstEcho[0]
 	}
+	now := time.Now()
 	l := &echoLoop{
 		ctx:          ctx,
 		conn:         conn,
@@ -272,14 +290,14 @@ func newEchoLoop(
 		m:            m,
 		state:        state,
 		logger:       logger,
-		respCh:       make(chan response, responseBufferCapacity(cfg)),
+		respQ:        newResponseQueue(responseBufferCapacity(cfg)),
 		done:         make(chan struct{}),
 		readerDone:   make(chan struct{}),
-		loopDone:     make(chan struct{}),
 		pending:      make(map[uint64]sentStamp),
 		mac:          mac,
 		buf:          make([]byte, expectedSize),
-		started:      time.Now(),
+		started:      now,
+		epoch:        now,
 		expectedSize: expectedSize,
 		onFirstEcho:  firstEcho,
 	}
@@ -288,18 +306,19 @@ func newEchoLoop(
 	return l
 }
 
+// monoNow converts t into nanoseconds since the loop epoch (monotonic basis).
+func (l *echoLoop) monoNow(t time.Time) int64 {
+	return int64(t.Sub(l.epoch))
+}
+
 // run runs the probe loop: per interval it drains responses, sweeps timed-out
 // probes and sends the next one. A nil return means clean cancellation and the
 // in-flight probes are not counted as timeouts. Panics are recovered.
 func (l *echoLoop) run() (retErr error) {
-	// Closing conn on ctx.Done() unblocks a stalled Write.
-	go func() {
-		select {
-		case <-l.ctx.Done():
-			_ = l.conn.Close()
-		case <-l.loopDone:
-		}
-	}()
+	// Closing conn on ctx.Done() unblocks a stalled Write. AfterFunc avoids an
+	// idle watcher goroutine per target.
+	stopClose := context.AfterFunc(l.ctx, func() { _ = l.conn.Close() })
+	defer stopClose()
 
 	go l.runReader()
 	defer l.cleanup(&retErr)
@@ -362,70 +381,71 @@ func (l *echoLoop) run() (retErr error) {
 // drainResponses matches buffered responses against pending. Every failure exit
 // must drain BEFORE flushing the rest as loss.
 func (l *echoLoop) drainResponses() {
-	for {
-		select {
-		case resp := <-l.respCh:
-			st, ok := l.pending[resp.seq]
-			if !ok {
-				continue
-			}
-			if resp.ts != uint64(st.sentNS) {
-				// Nonce mismatch: corruption, replay or spoofing. The probe stays
-				// pending and counts as loss.
-				l.logger.Debug("Rejected response with mismatched timestamp", "seq", resp.seq)
-				continue
-			}
-			delete(l.pending, resp.seq)
-			l.m.inflight.Dec()
-
-			if resp.corrupted {
-				// Payload altered in flight while the header survived: corruption, not
-				// loss. Its own balance bucket, out of RTT/jitter.
-				l.m.corrupted.Inc()
-				l.markEchoReceived(resp.recvAt)
-				continue
-			}
-
-			// RTT basis: the monotonic delta, never bare UnixNano subtraction.
-			rttSec, measurable := rttSeconds(st.sentAt, resp.recvAt, st.qpc, resp.recvQPC)
-			if !measurable {
-				// The echo claims to predate its send: publish 0, not a negative delta.
-				// It WAS answered, so loss would be fabricated.
-				rttSec = 0
-			}
-
-			// A fixed timeout below the real RTT reads as loss; warn once.
-			if !l.cfg.Adaptive && !l.warnedSlowRTT && rttSec > l.cfg.BaseTimeout.Seconds() {
-				l.warnedSlowRTT = true
-				l.logger.Warn("Observed RTT exceeds fixed timeout; such probes all read as loss",
-					"rtt_seconds", rttSec, "timeout", l.cfg.BaseTimeout.String(),
-					"fix", "enable adaptive RTO or raise -timeout")
-			}
-
-			l.m.rtt.Observe(rttSec)
-
-			// Jitter over consecutive RTT samples (RFC 3550 §6.4.1), keyed on the
-			// response's own seq: the loop's seq is last-sent, so with several in flight
-			// every response would look like a gap.
-			if l.state.havePrev && resp.seq == l.state.prevSeq+1 {
-				l.state.jitter += (math.Abs(rttSec-l.state.prevRTT) - l.state.jitter) / 16
-			} else {
-				l.state.jitter = 0
-			}
-			l.state.prevRTT, l.state.prevSeq, l.state.havePrev = rttSec, resp.seq, true
-			l.m.jitter.Set(l.state.jitter)
-
-			if l.cfg.Adaptive {
-				l.stats.Update(rttSec)
-				l.m.srtt.Set(l.stats.SRTT().Seconds())
-			}
-			l.markEchoReceived(resp.recvAt)
-		default:
-			if len(l.pending) == 0 {
-				l.minPendingSeq.Store(l.state.seq + 1)
-			}
-			return
+	l.drainBuf = l.respQ.drain(l.drainBuf)
+	for i := range l.drainBuf {
+		resp := l.drainBuf[i]
+		st, ok := l.pending[resp.seq]
+		if !ok {
+			continue
 		}
+		if resp.ts != uint64(st.sentNS) {
+			// Nonce mismatch: corruption, replay or spoofing. The probe stays
+			// pending and counts as loss.
+			l.logger.Debug("Rejected response with mismatched timestamp", "seq", resp.seq)
+			continue
+		}
+		delete(l.pending, resp.seq)
+		l.m.inflight.Dec()
+
+		recvAt := l.epoch.Add(time.Duration(resp.recvMono))
+		if resp.corrupted {
+			// Payload altered in flight while the header survived: corruption, not
+			// loss. Its own balance bucket, out of RTT/jitter.
+			l.m.corrupted.Inc()
+			l.markEchoReceived(recvAt)
+			continue
+		}
+
+		// RTT basis: the monotonic delta, never bare UnixNano subtraction.
+		rttSec, measurable := rttSecondsMono(st.sentMono, resp.recvMono, st.qpc, resp.recvQPC)
+		if !measurable {
+			// The echo claims to predate its send: publish 0, not a negative delta.
+			// It WAS answered, so loss would be fabricated.
+			rttSec = 0
+		}
+
+		// A fixed timeout below the real RTT reads as loss; warn once.
+		if !l.cfg.Adaptive && !l.warnedSlowRTT && rttSec > l.cfg.BaseTimeout.Seconds() {
+			l.warnedSlowRTT = true
+			l.logger.Warn("Observed RTT exceeds fixed timeout; such probes all read as loss",
+				"rtt_seconds", rttSec, "timeout", l.cfg.BaseTimeout.String(),
+				"fix", "enable adaptive RTO or raise -timeout")
+		}
+
+		l.m.rtt.Observe(rttSec)
+
+		// Jitter over consecutive RTT samples (RFC 3550 §6.4.1), keyed on the
+		// response's own seq: the loop's seq is last-sent, so with several in flight
+		// every response would look like a gap.
+		if l.state.havePrev && resp.seq == l.state.prevSeq+1 {
+			l.state.jitter += (math.Abs(rttSec-l.state.prevRTT) - l.state.jitter) / 16
+		} else {
+			l.state.jitter = 0
+		}
+		l.state.prevRTT, l.state.prevSeq, l.state.havePrev = rttSec, resp.seq, true
+		l.m.jitter.Set(l.state.jitter)
+
+		if l.cfg.Adaptive {
+			l.stats.Update(rttSec)
+			l.m.srtt.Set(l.stats.SRTT().Seconds())
+		}
+		l.markEchoReceived(recvAt)
+	}
+	if cap(l.drainBuf) > responseQueueShrinkThreshold {
+		l.drainBuf = nil
+	}
+	if len(l.pending) == 0 {
+		l.minPendingSeq.Store(l.state.seq + 1)
 	}
 }
 
@@ -445,11 +465,12 @@ func (l *echoLoop) markEchoReceived(recvAt time.Time) {
 }
 
 func (l *echoLoop) sweepTimeouts(now time.Time, timeout time.Duration) {
+	nowMono := l.monoNow(now)
 	var timeoutOccurred bool
 	var minPending uint64
 	if len(l.pending) > 0 {
 		for s, st := range l.pending {
-			if probeExpired(now, st.sentAt, timeout) {
+			if probeExpiredMono(nowMono, st.sentMono, timeout) {
 				l.m.timedOut.Inc()
 				l.m.inflight.Dec()
 				delete(l.pending, s)
@@ -543,7 +564,7 @@ func (l *echoLoop) sendProbe(timeout time.Duration) {
 	l.warnedThrottle = false
 	l.state.seq = seq
 
-	l.pending[l.state.seq] = sentStamp{sentAt: sentAt, sentNS: sendNS, qpc: sendQPC}
+	l.pending[l.state.seq] = sentStamp{sentMono: l.monoNow(sentAt), sentNS: sendNS, qpc: sendQPC}
 	l.m.inflight.Inc()
 	l.m.sent.Inc()
 }
@@ -589,7 +610,6 @@ func (l *echoLoop) handleReaderDead(timeout time.Duration) error {
 func (l *echoLoop) cleanup(retErr *error) {
 	// Stop the reader FIRST: closing `done` here unblocks a parked or mid-parse
 	// reader before <-readerDone and drainResponses().
-	close(l.loopDone)
 	close(l.done)
 	_ = l.conn.Close()
 	select {
