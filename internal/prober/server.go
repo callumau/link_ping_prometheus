@@ -222,6 +222,7 @@ func (c *dynClientCache) startSweeper(ctx context.Context) func() {
 type udpServer struct {
 	ctx              context.Context
 	pc               net.PacketConn
+	udpConn          *net.UDPConn
 	allowed          *Allowlist
 	echoSecret       string
 	expectedSize     int
@@ -265,9 +266,11 @@ func newUDPServer(ctx context.Context, pc net.PacketConn, source string, allowed
 		}
 	}
 
+	uc, _ := pc.(*net.UDPConn)
 	return &udpServer{
 		ctx:              ctx,
 		pc:               pc,
+		udpConn:          uc,
 		allowed:          allowed,
 		echoSecret:       echoSecret,
 		expectedSize:     expectedSize,
@@ -324,6 +327,15 @@ func (s *udpServer) handlePacket(buf []byte, n int, raddr net.Addr) {
 	}
 	na, ok := netip.AddrFromSlice(ua.IP)
 	if !ok {
+		s.drops.invalidAddr.Inc()
+		return
+	}
+	s.handleDatagram(buf, n, na, netip.AddrPort{}, raddr)
+}
+
+func (s *udpServer) handleDatagram(buf []byte, n int, na netip.Addr, ap netip.AddrPort, raddr net.Addr) {
+	// Cheap untrusted-source rejection stays ahead of crypto.
+	if !na.IsValid() {
 		s.drops.invalidAddr.Inc()
 		return
 	}
@@ -404,11 +416,24 @@ func (s *udpServer) handlePacket(buf []byte, n int, raddr net.Addr) {
 	h.recv.Inc()
 	// Record BEFORE the echo write: the window excludes it.
 	s.guard.record(key)
-	if nw, err := s.pc.WriteTo(buf[:n], raddr); err != nil {
+	var (
+		nw  int
+		err error
+	)
+	if s.udpConn != nil && raddr == nil {
+		nw, err = s.udpConn.WriteToUDPAddrPort(buf[:n], ap)
+	} else {
+		nw, err = s.pc.WriteTo(buf[:n], raddr)
+	}
+	if err != nil {
 		if s.ctx.Err() == nil {
 			s.echoErrors.Inc()
 			if s.lastWriteLog.allow(now) {
-				slog.Warn("UDP echo write failed (further failures logged at most once per minute)", "addr", raddr, "bytes", nw, "err", err)
+				var addr any = raddr
+				if raddr == nil {
+					addr = ap
+				}
+				slog.Warn("UDP echo write failed (further failures logged at most once per minute)", "addr", addr, "bytes", nw, "err", err)
 			}
 		}
 	}
@@ -417,7 +442,17 @@ func (s *udpServer) handlePacket(buf []byte, n int, raddr net.Addr) {
 func (s *udpServer) serve() error {
 	buf := make([]byte, MaxDatagramSize)
 	for {
-		n, raddr, err := s.pc.ReadFrom(buf)
+		var (
+			n     int
+			raddr net.Addr
+			ap    netip.AddrPort
+			err   error
+		)
+		if s.udpConn != nil {
+			n, ap, err = s.udpConn.ReadFromUDPAddrPort(buf)
+		} else {
+			n, raddr, err = s.pc.ReadFrom(buf)
+		}
 		if err != nil {
 			if !s.handleReadError(err) {
 				return nil
@@ -426,7 +461,11 @@ func (s *udpServer) serve() error {
 		}
 		s.consecutiveReadFails = 0
 		s.warnedReadErrors = false
-		s.handlePacket(buf, n, raddr)
+		if s.udpConn != nil {
+			s.handleDatagram(buf, n, ap.Addr(), ap, nil)
+		} else {
+			s.handlePacket(buf, n, raddr)
+		}
 	}
 }
 

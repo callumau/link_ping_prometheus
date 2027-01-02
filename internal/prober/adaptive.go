@@ -6,6 +6,7 @@ import (
 )
 
 // AdaptiveStats implements RFC 6298-style RTO estimation for probe RTTs.
+// Single-goroutine ownership: callers serialise access (no internal locking).
 type AdaptiveStats struct {
 	srtt                float64
 	rttvar              float64
@@ -30,6 +31,9 @@ func NewAdaptiveStats(baseTimeout time.Duration) *AdaptiveStats {
 // Update incorporates a new RTT measurement with RFC 6298 smoothing: SRTT with
 // gain DefaultAlpha, RTTVAR with DefaultBeta, RTO = SRTT + max(G, 4*RTTVAR).
 func (a *AdaptiveStats) Update(rttSeconds float64) {
+	if math.IsNaN(rttSeconds) || math.IsInf(rttSeconds, 0) || rttSeconds < 0 {
+		return
+	}
 	a.consecutiveTimeouts = 0
 	if !a.haveSample {
 		a.srtt = rttSeconds

@@ -75,6 +75,13 @@ type icmpv6Reply struct {
 // waits for a slot bounded by the write deadline / Close instead of failing.
 const windowsICMPMaxInFlight = 64
 
+// windowsICMPReplyPool reuses reply buffers for ICMP sends; a buffer is put back
+// only after the parse/extraction finished on a completed I/O path.
+var windowsICMPReplyPool = sync.Pool{New: func() any {
+	b := make([]byte, MaxDatagramSize+256)
+	return &b
+}}
+
 func zoneID(zone string) (uint32, error) {
 	if n, err := strconv.ParseUint(zone, 10, 32); err == nil {
 		return uint32(n), nil
@@ -223,7 +230,24 @@ func (c *windowsICMPConn) send(h uintptr, ev windows.Handle, payload []byte, tim
 
 	if !c.isV6 {
 		replySize := int(unsafe.Sizeof(icmpEchoReply{})) + len(payload) + 64
-		replyBuf := make([]byte, replySize)
+		var (
+			replyBuf    []byte
+			replyPooled *[]byte
+		)
+		if replySize <= MaxDatagramSize+256 {
+			replyPooled = windowsICMPReplyPool.Get().(*[]byte)
+			replyBuf = (*replyPooled)[:replySize]
+		} else {
+			replyBuf = make([]byte, replySize)
+		}
+		ioFinished := false
+		if replyPooled != nil {
+			defer func() {
+				if ioFinished {
+					windowsICMPReplyPool.Put(replyPooled)
+				}
+			}()
+		}
 		r1, _, callErr := procIcmpSendEcho2.Call(
 			h,
 			uintptr(ev),
@@ -250,11 +274,13 @@ func (c *windowsICMPConn) send(h uintptr, ev windows.Handle, payload []byte, tim
 				uintptr(unsafe.Pointer(&replyBuf[0])),
 				uintptr(replySize),
 			)
+			ioFinished = true
 		} else if r1 > 0 {
 			n, _, _ = procIcmpParseReplies.Call(
 				uintptr(unsafe.Pointer(&replyBuf[0])),
 				uintptr(replySize),
 			)
+			ioFinished = true
 		} else {
 			closeHandle()
 			runtime.KeepAlive(payload)
@@ -296,7 +322,24 @@ func (c *windowsICMPConn) send(h uintptr, ev windows.Handle, payload []byte, tim
 	src := sockaddrIn6{Family: uint16(windows.AF_INET6)}
 	dst := c.ip6
 	replySize := int(unsafe.Sizeof(icmpv6Reply{})) + len(payload) + 64
-	replyBuf := make([]byte, replySize)
+	var (
+		replyBuf    []byte
+		replyPooled *[]byte
+	)
+	if replySize <= MaxDatagramSize+256 {
+		replyPooled = windowsICMPReplyPool.Get().(*[]byte)
+		replyBuf = (*replyPooled)[:replySize]
+	} else {
+		replyBuf = make([]byte, replySize)
+	}
+	ioFinished := false
+	if replyPooled != nil {
+		defer func() {
+			if ioFinished {
+				windowsICMPReplyPool.Put(replyPooled)
+			}
+		}()
+	}
 	r1, _, callErr := procIcmp6SendEcho2.Call(
 		h,
 		uintptr(ev),
@@ -326,11 +369,13 @@ func (c *windowsICMPConn) send(h uintptr, ev windows.Handle, payload []byte, tim
 			uintptr(unsafe.Pointer(&replyBuf[0])),
 			uintptr(replySize),
 		)
+		ioFinished = true
 	} else if r1 > 0 {
 		n, _, _ = procIcmp6ParseReplies.Call(
 			uintptr(unsafe.Pointer(&replyBuf[0])),
 			uintptr(replySize),
 		)
+		ioFinished = true
 	} else {
 		closeHandle()
 		runtime.KeepAlive(payload)

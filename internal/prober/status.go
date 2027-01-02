@@ -165,15 +165,20 @@ func ReadProcessStatus() ProcessStatus {
 	return procStatus
 }
 
+type statusResponse struct {
+	Targets []TargetStatus `json:"targets"`
+	Process ProcessStatus  `json:"process"`
+}
+
 // Handler serves the snapshot plus process state as JSON; a nil receiver answers
 // with an empty target list.
 func (r *StatusRegistry) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		// Encode errors are not actionable and would spam per-scrape.
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"targets": r.Snapshot(),
-			"process": ReadProcessStatus(),
+		_ = json.NewEncoder(w).Encode(statusResponse{
+			Targets: r.Snapshot(),
+			Process: ReadProcessStatus(),
 		})
 	})
 }

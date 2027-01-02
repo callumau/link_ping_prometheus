@@ -62,15 +62,22 @@ func (discardPacketConn) SetWriteDeadline(time.Time) error          { return nil
 // allowlist — the same handle-once wiring a real deployment gets.
 func newBenchUDPServer(b *testing.B, secret string) *udpServer {
 	b.Helper()
+	return newBenchUDPServerWithConn(b, discardPacketConn{}, secret, benchClientAddr.String())
+}
+
+// newBenchUDPServerWithConn is newBenchUDPServer for a caller-supplied
+// net.PacketConn, e.g. a real loopback *net.UDPConn.
+func newBenchUDPServerWithConn(b *testing.B, pc net.PacketConn, secret, clientAddr string) *udpServer {
+	b.Helper()
 	InitMetrics()
 	oldGlobal, oldIP := MaxPktsGlobal, MaxPktsPerIP
 	// The limiter reads the caps at construction, so raise them first.
 	MaxPktsGlobal, MaxPktsPerIP = benchHighCap, benchHighCap
-	allowed, err := ParseAllowlist(benchClientAddr.String())
+	allowed, err := ParseAllowlist(clientAddr)
 	if err != nil {
 		b.Fatal(err)
 	}
-	s := newUDPServer(context.Background(), discardPacketConn{}, benchSource, allowed, secret)
+	s := newUDPServer(context.Background(), pc, benchSource, allowed, secret)
 	b.Cleanup(func() {
 		MaxPktsGlobal, MaxPktsPerIP = oldGlobal, oldIP
 		ServerProbesReceived.DeletePartialMatch(prometheus.Labels{"source": benchSource})
@@ -279,15 +286,10 @@ func BenchmarkAllowlistContains(b *testing.B) {
 // -echo-secret costs the reflector per packet; the payload cases show what
 // covering (and re-hashing) 1400 bytes adds on top.
 //
-// allocs/op is not 0 on the header-tag paths, and that is a real finding, not
-// benchmark noise: a digestHeader verify allocates 2 objects / 24B (its
-// `[]byte(MagicBytes)` conversion plus its local seq/ts array escaping through
-// the `hash.Hash.Write` interface), while a digestFrame verify — a slice
-// straight from the frame — allocates none. So hmac_bare and
-// hmac_header_payload1400 (digestFrame misses, then digestHeader) show
-// 24 B/op 2 allocs/op, and hmac_full_frame_payload1400 — the v0.8 default —
-// shows 0. A change to that profile is a per-packet change at the
-// MaxPktsGlobal cap.
+// All sub-benchmarks measure 0 allocs/op: probeMACer carries its own header
+// buffer, so digestHeader writes it in place, and digestFrame slices straight
+// from the frame. A regression that reintroduced a per-packet allocation on
+// either tag path would show up here — a per-packet cost at the MaxPktsGlobal cap.
 func BenchmarkHandlePacket(b *testing.B) {
 	raddr := &net.UDPAddr{IP: benchClientIP, Port: 45000}
 	cases := []struct {
@@ -336,12 +338,8 @@ func BenchmarkHandlePacket(b *testing.B) {
 //
 // Split from BenchmarkHandlePacket so a regression can be attributed to the
 // sending or the receiving side. The frame and the payload scratch are reused
-// and probeMACer digests through its own scratch, so any allocation here
-// belongs to the frame/HMAC code under test: plain and the 1432-byte
-// full-frame case measure 0 allocs/op, while hmac_full_frame (whose zero
-// payload takes the digestHeader path on both the build and the verify side)
-// measures 4 allocs/op / 48B — 2 per digestHeader, as documented on
-// BenchmarkHandlePacket.
+// and probeMACer digests through its own header and scratch buffers, so every
+// case measures 0 allocs/op.
 func BenchmarkBuildAndParseProbeFrame(b *testing.B) {
 	cases := []struct {
 		name     string
@@ -393,6 +391,153 @@ func BenchmarkRateLimiter(b *testing.B) {
 	for b.Loop() {
 		if !rl.chargeGlobal(now) || !rl.chargeIP(now, benchClientAddr) {
 			b.Fatal("rate limiter rejected a packet below its cap")
+		}
+	}
+}
+
+// BenchmarkProbeMACerDigestHeader measures the bare-header HMAC tag path: the
+// header buffer is a field of probeMACer, so the digest is allocation-free.
+func BenchmarkProbeMACerDigestHeader(b *testing.B) {
+	m := newProbeMACer(benchSecret)
+	var out [8]byte
+	b.ReportAllocs()
+	for i := 0; b.Loop(); i++ {
+		out = m.digestHeader(uint64(i), uint64(i)*1_000_000)
+	}
+	benchSink = uint64(out[0])
+}
+
+// BenchmarkProbeMACerDigestFrame measures the v0.8 default full-frame digest:
+// header plus a 128-byte payload, skipping the tag slot.
+func BenchmarkProbeMACerDigestFrame(b *testing.B) {
+	m := newProbeMACer(benchSecret)
+	frame := make([]byte, PayloadSizeWithHMAC+128)
+	copy(frame[0:8], MagicBytes)
+	var out [8]byte
+	b.SetBytes(int64(len(frame)))
+	b.ReportAllocs()
+	for i := 0; b.Loop(); i++ {
+		out = m.digestFrame(frame)
+	}
+	benchSink = uint64(out[0])
+}
+
+// BenchmarkBuildProbeFrame_NoPayload measures a 32-byte HMAC probe frame with
+// no payload (the header-tag path).
+func BenchmarkBuildProbeFrame_NoPayload(b *testing.B) {
+	m := newProbeMACer(benchSecret)
+	buf := make([]byte, PayloadSizeWithHMAC)
+	b.SetBytes(int64(len(buf)))
+	b.ReportAllocs()
+	for i := 0; b.Loop(); i++ {
+		buildProbeFrame(buf, uint64(i), uint64(i)*1_000_000, 0, m, HMACFullFrameCoverage)
+	}
+	benchSink = uint64(buf[0])
+}
+
+// BenchmarkBuildProbeFrame_128B measures a 160-byte HMAC probe frame with a
+// 128-byte payload under the full-frame coverage.
+func BenchmarkBuildProbeFrame_128B(b *testing.B) {
+	const payload = 128
+	m := newProbeMACer(benchSecret)
+	buf := make([]byte, PayloadSizeWithHMAC+payload)
+	b.SetBytes(int64(len(buf)))
+	b.ReportAllocs()
+	for i := 0; b.Loop(); i++ {
+		buildProbeFrame(buf, uint64(i), uint64(i)*1_000_000, payload, m, HMACFullFrameCoverage)
+	}
+	benchSink = uint64(buf[0])
+}
+
+// BenchmarkEchoFrameKey measures the server's dup-guard identity derivation.
+func BenchmarkEchoFrameKey(b *testing.B) {
+	frame := make([]byte, PayloadSize)
+	copy(frame[0:8], MagicBytes)
+	binary.LittleEndian.PutUint64(frame[8:16], 1)
+	binary.LittleEndian.PutUint64(frame[16:24], 2)
+	b.ReportAllocs()
+	for b.Loop() {
+		benchSink = echoFrameKey(benchClientAddr, frame)
+	}
+}
+
+// BenchmarkServerHandleDatagram_NoHMAC measures the server datagram path with
+// a real netip.AddrPort (the *net.UDPConn read path), no HMAC and a discarded
+// echo write.
+func BenchmarkServerHandleDatagram_NoHMAC(b *testing.B) {
+	s := newBenchUDPServer(b, "")
+	frames := newBenchFrames(s, "", HMACHeaderCoverage, 0)
+	ap := netip.MustParseAddrPort("203.0.113.9:45000")
+	frame := frames.next()
+	s.handleDatagram(frame, len(frame), benchClientAddr, ap, nil)
+	if _, echoed := s.guard.seen[echoFrameKey(benchClientAddr, frame)]; !echoed {
+		b.Fatal("benchmark frame was dropped instead of echoed")
+	}
+	b.ReportAllocs()
+	b.SetBytes(int64(len(frame)))
+	for b.Loop() {
+		frame := frames.next()
+		s.handleDatagram(frame, len(frame), benchClientAddr, ap, nil)
+	}
+}
+
+// BenchmarkServerHandleDatagram_WithHMAC measures the server datagram path
+// with a bare 32-byte HMAC frame (the header-tag verify path), a real
+// netip.AddrPort and a discarded echo write.
+func BenchmarkServerHandleDatagram_WithHMAC(b *testing.B) {
+	s := newBenchUDPServer(b, benchSecret)
+	frames := newBenchFrames(s, benchSecret, HMACFullFrameCoverage, 0)
+	ap := netip.MustParseAddrPort("203.0.113.9:45000")
+	frame := frames.next()
+	s.handleDatagram(frame, len(frame), benchClientAddr, ap, nil)
+	if _, echoed := s.guard.seen[echoFrameKey(benchClientAddr, frame)]; !echoed {
+		b.Fatal("benchmark frame was dropped instead of echoed")
+	}
+	b.ReportAllocs()
+	b.SetBytes(int64(len(frame)))
+	for b.Loop() {
+		frame := frames.next()
+		s.handleDatagram(frame, len(frame), benchClientAddr, ap, nil)
+	}
+}
+
+// BenchmarkServerUDPLoopbackEcho exercises the real *net.UDPConn server loop
+// and a real UDP client echoing each probe over 127.0.0.1.
+func BenchmarkServerUDPLoopbackEcho(b *testing.B) {
+	srvConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		b.Fatal(err)
+	}
+	s := newBenchUDPServerWithConn(b, srvConn, "", "127.0.0.1")
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = s.serve()
+	}()
+	b.Cleanup(func() {
+		_ = srvConn.Close()
+		<-done
+	})
+	client, err := net.DialUDP("udp4", nil, srvConn.LocalAddr().(*net.UDPAddr))
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() { _ = client.Close() })
+
+	buf := make([]byte, PayloadSize)
+	recv := make([]byte, MaxDatagramSize)
+	b.ReportAllocs()
+	for i := 0; b.Loop(); i++ {
+		buildProbeFrame(buf, uint64(i+1), uint64(time.Now().UnixNano()), 0, nil, HMACHeaderCoverage)
+		if _, err := client.Write(buf); err != nil {
+			b.Fatal(err)
+		}
+		n, err := client.Read(recv)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if n != len(buf) {
+			b.Fatalf("echo size = %d, want %d", n, len(buf))
 		}
 	}
 }

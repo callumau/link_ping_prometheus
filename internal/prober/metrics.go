@@ -11,72 +11,93 @@ import (
 // RTO above the cap, or an echo late by up to one interval) land in +Inf.
 var RTTBuckets = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 3.0}
 
+// Shared metric Help strings, used by both the global collectors and the
+// standalone-registry collectors in client_metrics.go so the two cannot drift.
+const (
+	helpProbesSent           = "Total UDP probes sent. Probes into a down link still count as sent and time out naturally, so loss reads ~100% during an outage."
+	helpProbesTimedOut       = "Total probes whose echo did not arrive within their RTO (a probe is retired at the first probe tick after its deadline, so an echo up to one -interval late still counts as latency). Loss = rate(timed_out) / rate(sent). No TCP retransmission: this is true network loss."
+	helpSendErrors           = "Total probes that failed to send locally (UDP write errors). They never reach the wire, so they are not counted in link_probes_sent_total; a sustained rate means a local NIC/socket problem, not network loss."
+	helpProbesThrottled      = "Probes skipped because the pending window (the timeout/interval ratio) is full: the adaptive RTO floor (2*SRTT) can exceed the configured timeout and grow the in-flight set past its cap, so sends are skipped until probes resolve. A probe-rate reduction, NOT network loss — a throttled probe is never built or sent and is not counted in link_probes_sent_total."
+	helpCorruptedProbes      = "Probes whose echo came back with corrupted payload bytes (-payload mode only): magic, sequence and timestamp intact, data altered in flight. Data-path corruption, not loss — the round trip completed."
+	helpProberInternalErrors = "Prober-internal failures (reason: panic, reader_dead, dial_retry, stop_timeout) — not link conditions. A rising rate means this target's probe numbers are unreliable; check the agent's own logs and socket state."
+	helpMTUProbesSent        = "DF-set probes sent by the periodic MTU sweep (-mtu-sweep), counted per ATTEMPT: a size with no echo is retried once before the search steps down, so this is a probe rate, not a rate of distinct sizes tested. Deliberately separate from the main probe counters: they never enter the loss ratio or the sent/rtt/timed_out balance."
+	helpMTUProbesLost        = "DF-set MTU probes with no echo, per attempt like link_mtu_probes_sent_total (a size that fails twice counts twice), so lost/sent stays a per-probe ratio. A probe that never left the host (local UDP write error) is counted here too, unlike the main probes' send_errors counter — interpret rising lost alongside the main ratios before blaming the wire. Rising lost with healthy main probes means fragmentation-requiring traffic is being blackholed (PMTUD failure) — the classic works-small-fails-big signature. Alert on the ratio, not on > 0: a single retried loss on a 1%-loss path moves this counter."
+	helpPathMTUBytes         = "Largest probe frame (LNKPING header + payload, excluding IP/UDP overhead) that round-trips with DF set; 0 until the first successful sweep. A full-size Ethernet path reads 1424, or 1432 with -echo-secret (the header grows from 24 to 32 bytes). Stays 0 on paths that block DF-set packets."
+	helpProbesInflight       = "Current number of probes sent but waiting for a response or timeout. Grows during stalls."
+	helpRTTSeconds           = "Round-trip time in seconds. Samples beyond the largest finite bucket (3s) are those that outlived the 3s RTO cap: a link whose applied RTO exceeds 3s (SRTT above 1.5s), a fixed -timeout above 3s, or simply an echo that missed its RTO by up to one probe interval (the deadline is the first tick after it expires)."
+	helpJitterSeconds        = "Smoothed RTT jitter in seconds (RFC 3550, consecutive RTT deltas). Resets to 0 on the first echo after a sequence gap (a timed-out probe), so recovery never feeds an artificial spike into the estimate; during a full outage the gauge holds its last value until that echo arrives."
+	helpLinkUp               = "1 while probes are getting echoes, 0 after 3 consecutive probes time out (LinkUpMissThreshold). A single lost probe or brief stall does not flap the state."
+	helpRTOEstimate          = "Current adaptive RTO (RFC 6298: SRTT + 4*RTTVAR, doubled on consecutive timeouts). Floor is max(200ms, 2*SRTT), so a link whose SRTT exceeds 1.5s applies a timeout above the 3s cap — the cap bounds the backoff value, not the floor, or those links would be falsely read as loss."
+	helpSRTTSeconds          = "Smoothed RTT estimate in seconds (RFC 6298 SRTT). A stable latency signal for dashboards and baseline-shift alerts, without window-dependent histogram math. Non-adaptive mode leaves this at 0."
+	helpTargetInfo           = "Target metadata (value is always 1); labels identify the probe protocol (udp or icmp)."
+)
+
 // Prometheus metric descriptors. All use the label set {source, target, address}.
 var (
 	ProbesSent = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "link_probes_sent_total",
-		Help: "Total UDP probes sent. Probes into a down link still count as sent and time out naturally, so loss reads ~100% during an outage.",
+		Help: helpProbesSent,
 	}, []string{"source", "target", "address"})
 	ProbesTimedOut = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "link_probes_timed_out_total",
-		Help: "Total probes whose echo did not arrive within their RTO (a probe is retired at the first probe tick after its deadline, so an echo up to one -interval late still counts as latency). Loss = rate(timed_out) / rate(sent). No TCP retransmission: this is true network loss.",
+		Help: helpProbesTimedOut,
 	}, []string{"source", "target", "address"})
 	SendErrors = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "link_probes_send_errors_total",
-		Help: "Total probes that failed to send locally (UDP write errors). They never reach the wire, so they are not counted in link_probes_sent_total; a sustained rate means a local NIC/socket problem, not network loss.",
+		Help: helpSendErrors,
 	}, []string{"source", "target", "address"})
 	ProbesThrottled = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "link_probes_throttled_total",
-		Help: "Probes skipped because the pending window (the timeout/interval ratio) is full: the adaptive RTO floor (2*SRTT) can exceed the configured timeout and grow the in-flight set past its cap, so sends are skipped until probes resolve. A probe-rate reduction, NOT network loss — a throttled probe is never built or sent and is not counted in link_probes_sent_total.",
+		Help: helpProbesThrottled,
 	}, []string{"source", "target", "address"})
 	CorruptedProbes = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "link_probes_corrupted_total",
-		Help: "Probes whose echo came back with corrupted payload bytes (-payload mode only): magic, sequence and timestamp intact, data altered in flight. Data-path corruption, not loss — the round trip completed.",
+		Help: helpCorruptedProbes,
 	}, []string{"source", "target", "address"})
 	ProberInternalErrors = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "link_prober_internal_errors_total",
-		Help: "Prober-internal failures (reason: panic, reader_dead, dial_retry, stop_timeout) — not link conditions. A rising rate means this target's probe numbers are unreliable; check the agent's own logs and socket state.",
+		Help: helpProberInternalErrors,
 	}, []string{"source", "target", "address", "reason"})
 	MTUProbesSent = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "link_mtu_probes_sent_total",
-		Help: "DF-set probes sent by the periodic MTU sweep (-mtu-sweep), counted per ATTEMPT: a size with no echo is retried once before the search steps down, so this is a probe rate, not a rate of distinct sizes tested. Deliberately separate from the main probe counters: they never enter the loss ratio or the sent/rtt/timed_out balance.",
+		Help: helpMTUProbesSent,
 	}, []string{"source", "target", "address"})
 	MTUProbesLost = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "link_mtu_probes_lost_total",
-		Help: "DF-set MTU probes with no echo, per attempt like link_mtu_probes_sent_total (a size that fails twice counts twice), so lost/sent stays a per-probe ratio. A probe that never left the host (local UDP write error) is counted here too, unlike the main probes' send_errors counter — interpret rising lost alongside the main ratios before blaming the wire. Rising lost with healthy main probes means fragmentation-requiring traffic is being blackholed (PMTUD failure) — the classic works-small-fails-big signature. Alert on the ratio, not on > 0: a single retried loss on a 1%-loss path moves this counter.",
+		Help: helpMTUProbesLost,
 	}, []string{"source", "target", "address"})
 	PathMTUBytes = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "link_path_mtu_bytes",
-		Help: "Largest probe frame (LNKPING header + payload, excluding IP/UDP overhead) that round-trips with DF set; 0 until the first successful sweep. A full-size Ethernet path reads 1424, or 1432 with -echo-secret (the header grows from 24 to 32 bytes). Stays 0 on paths that block DF-set packets.",
+		Help: helpPathMTUBytes,
 	}, []string{"source", "target", "address"})
 	ProbesInflight = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "link_probes_inflight",
-		Help: "Current number of probes sent but waiting for a response or timeout. Grows during stalls.",
+		Help: helpProbesInflight,
 	}, []string{"source", "target", "address"})
 	// Quantiles and means are derived in PromQL via histogram_quantile().
 	RTTSeconds = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Name:    "link_rtt_seconds",
-		Help:    "Round-trip time in seconds. Samples beyond the largest finite bucket (3s) are those that outlived the 3s RTO cap: a link whose applied RTO exceeds 3s (SRTT above 1.5s), a fixed -timeout above 3s, or simply an echo that missed its RTO by up to one probe interval (the deadline is the first tick after it expires).",
+		Help:    helpRTTSeconds,
 		Buckets: RTTBuckets,
 	}, []string{"source", "target", "address"})
 	// JitterSeconds is smoothed RTT jitter (RFC 3550 §6.4.1), reset after any
 	// sequence gap so recovery never spikes it.
 	JitterSeconds = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "link_rtt_jitter_seconds",
-		Help: "Smoothed RTT jitter in seconds (RFC 3550, consecutive RTT deltas). Resets to 0 on the first echo after a sequence gap (a timed-out probe), so recovery never feeds an artificial spike into the estimate; during a full outage the gauge holds its last value until that echo arrives.",
+		Help: helpJitterSeconds,
 	}, []string{"source", "target", "address"})
 	LinkUp = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "link_up",
 		// Keep in sync with LinkUpMissThreshold: test/metrics_test.go pins the text.
-		Help: "1 while probes are getting echoes, 0 after 3 consecutive probes time out (LinkUpMissThreshold). A single lost probe or brief stall does not flap the state.",
+		Help: helpLinkUp,
 	}, []string{"source", "target", "address"})
 	RTOEstimate = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "link_rto_seconds",
-		Help: "Current adaptive RTO (RFC 6298: SRTT + 4*RTTVAR, doubled on consecutive timeouts). Floor is max(200ms, 2*SRTT), so a link whose SRTT exceeds 1.5s applies a timeout above the 3s cap — the cap bounds the backoff value, not the floor, or those links would be falsely read as loss.",
+		Help: helpRTOEstimate,
 	}, []string{"source", "target", "address"})
 	SRTTSeconds = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "link_rtt_srtt_seconds",
-		Help: "Smoothed RTT estimate in seconds (RFC 6298 SRTT). A stable latency signal for dashboards and baseline-shift alerts, without window-dependent histogram math. Non-adaptive mode leaves this at 0.",
+		Help: helpSRTTSeconds,
 	}, []string{"source", "target", "address"})
 	ServerProbesReceived = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "link_server_probes_received_total",
@@ -108,7 +129,7 @@ var (
 	}, []string{"version"})
 	TargetInfo = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "link_target_info",
-		Help: "Target metadata (value is always 1); labels identify the probe protocol (udp or icmp).",
+		Help: helpTargetInfo,
 	}, []string{"source", "target", "address", "protocol"})
 )
 

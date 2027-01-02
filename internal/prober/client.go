@@ -47,7 +47,7 @@ func retryProbeLoop(ctx context.Context, m targetMetrics, state *probeLoopState,
 		m.linkUp.Set(0)
 		state.linkUp = false
 		state.socketStart = time.Time{}
-		emitTargetStatus(m, state, stats, stats.CurrentRTO(), 0, 0)
+		emitTargetStatus(m, state, stats, time.Now(), stats.CurrentRTO(), 0, 0)
 	}
 	// A cancelled ctx is a shutdown, not a failure.
 	if logf != nil && ctx.Err() == nil {
@@ -339,15 +339,16 @@ func (l *echoLoop) run() (retErr error) {
 		next = next.Add(interval)
 
 		l.drainResponses()
-		l.sweepTimeouts(time.Now(), timeout)
+		now := time.Now()
+		l.sweepTimeouts(now, timeout)
 
-		emitTargetStatus(l.m, l.state, l.stats, timeout, l.writeFails, len(l.pending))
+		emitTargetStatus(l.m, l.state, l.stats, now, timeout, l.writeFails, len(l.pending))
 
 		// Re-dial to re-resolve DNS once the socket is old enough. With interval < RTO
 		// pending never drains, so an empty-set gate would starve re-resolution;
 		// flushed probes count as timed out but NOT as link_up misses.
 		reconnectInterval := l.cfg.effectiveReconnect()
-		if reconnectInterval != 0 && time.Since(l.started) >= reconnectInterval {
+		if reconnectInterval != 0 && now.Sub(l.started) >= reconnectInterval {
 			// Drain first, like every other exit: an echo in respCh answered.
 			l.drainResponses()
 			l.flushPending()
@@ -532,7 +533,7 @@ func (l *echoLoop) sendProbe(timeout time.Duration) {
 			l.state.linkUp = false
 			if wasUp {
 				// Re-emit /status so the dropped link_up shows immediately.
-				emitTargetStatus(l.m, l.state, l.stats, timeout, l.writeFails, len(l.pending))
+				emitTargetStatus(l.m, l.state, l.stats, sentAt, timeout, l.writeFails, len(l.pending))
 			}
 		}
 		return
@@ -581,7 +582,7 @@ func (l *echoLoop) handleReaderDead(timeout time.Duration) error {
 	l.flushPending()
 	// Zero socketStart so /status reports a zero socket age.
 	l.state.socketStart = time.Time{}
-	emitTargetStatus(l.m, l.state, l.stats, timeout, l.writeFails, len(l.pending))
+	emitTargetStatus(l.m, l.state, l.stats, time.Now(), timeout, l.writeFails, len(l.pending))
 	return errReaderDead
 }
 

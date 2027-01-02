@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"strconv"
@@ -134,6 +135,9 @@ func (c *linuxICMPConn) Read(b []byte) (int, error) {
 		n, err := c.f.Read(c.readBuf)
 		if err != nil {
 			return 0, err
+		}
+		if n == 0 {
+			return 0, io.EOF
 		}
 		payload, ok := parseICMPEchoReply(c.readBuf[:n], c.isV6, c.raw && !c.isV6, c.raw, c.id)
 		if !ok {

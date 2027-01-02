@@ -66,15 +66,21 @@ func newTargetMetrics(source string, t Target) targetMetrics {
 // emitTargetStatus writes the /status snapshot. Shared by the per-interval refresh
 // and the out-of-band link_up transitions (write failures, reader death, panic),
 // which would otherwise leave /status stale for up to a full interval.
-func emitTargetStatus(m targetMetrics, state *probeLoopState, stats *AdaptiveStats, rto time.Duration, sendFailures, pending int) {
+func emitTargetStatus(m targetMetrics, state *probeLoopState, stats *AdaptiveStats, now time.Time, rto time.Duration, sendFailures, pending int) {
 	// Both are meaningless before the first dial/echo.
 	socketAge := 0.0
 	if !state.socketStart.IsZero() {
-		socketAge = time.Since(state.socketStart).Seconds()
+		socketAge = now.Sub(state.socketStart).Seconds()
+		if socketAge < 0 {
+			socketAge = 0
+		}
 	}
 	lastEchoAge := -1.0
 	if !state.lastEcho.IsZero() {
-		lastEchoAge = time.Since(state.lastEcho).Seconds()
+		lastEchoAge = now.Sub(state.lastEcho).Seconds()
+		if lastEchoAge < 0 {
+			lastEchoAge = 0
+		}
 	}
 	m.status.Update(TargetStatus{
 		Name:               m.name,
@@ -166,7 +172,7 @@ func newIsolatedTargetMetrics(reg *prometheus.Registry, source string, t Target)
 	targetInfoLabels["protocol"] = proto
 	targetInfo := prometheus.NewGauge(prometheus.GaugeOpts{
 		Name:        "link_target_info",
-		Help:        "Target metadata (value is always 1); labels identify the probe protocol (udp or icmp).",
+		Help:        helpTargetInfo,
 		ConstLabels: targetInfoLabels,
 	})
 	reg.MustRegister(targetInfo)
@@ -174,7 +180,7 @@ func newIsolatedTargetMetrics(reg *prometheus.Registry, source string, t Target)
 
 	rttHist := prometheus.NewHistogram(prometheus.HistogramOpts{
 		Name:        "link_rtt_seconds",
-		Help:        "Round-trip time in seconds. Samples beyond the largest finite bucket (3s) are those that outlived the 3s RTO cap: a link whose applied RTO exceeds 3s (SRTT above 1.5s), a fixed -timeout above 3s, or simply an echo that missed its RTO by up to one probe interval (the deadline is the first tick after it expires).",
+		Help:        helpRTTSeconds,
 		Buckets:     RTTBuckets,
 		ConstLabels: baseLabels(),
 	})
@@ -182,53 +188,53 @@ func newIsolatedTargetMetrics(reg *prometheus.Registry, source string, t Target)
 
 	return targetMetrics{
 		sent: counter("link_probes_sent_total",
-			"Total UDP probes sent. Probes into a down link still count as sent and time out naturally, so loss reads ~100% during an outage.",
+			helpProbesSent,
 			baseLabels()),
 		sendErr: counter("link_probes_send_errors_total",
-			"Total probes that failed to send locally (UDP write errors). They never reach the wire, so they are not counted in link_probes_sent_total; a sustained rate means a local NIC/socket problem, not network loss.",
+			helpSendErrors,
 			baseLabels()),
 		throttled: counter("link_probes_throttled_total",
-			"Probes skipped because the pending window (the timeout/interval ratio) is full: the adaptive RTO floor (2*SRTT) can exceed the configured timeout and grow the in-flight set past its cap, so sends are skipped until probes resolve. A probe-rate reduction, NOT network loss — a throttled probe is never built or sent and is not counted in link_probes_sent_total.",
+			helpProbesThrottled,
 			baseLabels()),
 		corrupted: counter("link_probes_corrupted_total",
-			"Probes whose echo came back with corrupted payload bytes (-payload mode only): magic, sequence and timestamp intact, data altered in flight. Data-path corruption, not loss — the round trip completed.",
+			helpCorruptedProbes,
 			baseLabels()),
 		timedOut: counter("link_probes_timed_out_total",
-			"Total probes whose echo did not arrive within their RTO (a probe is retired at the first probe tick after its deadline, so an echo up to one -interval late still counts as latency). Loss = rate(timed_out) / rate(sent). No TCP retransmission: this is true network loss.",
+			helpProbesTimedOut,
 			baseLabels()),
 		inflight: gauge("link_probes_inflight",
-			"Current number of probes sent but waiting for a response or timeout. Grows during stalls.",
+			helpProbesInflight,
 			baseLabels()),
 		rtt: rttHist,
 		jitter: gauge("link_rtt_jitter_seconds",
-			"Smoothed RTT jitter in seconds (RFC 3550, consecutive RTT deltas). Resets to 0 on the first echo after a sequence gap (a timed-out probe), so recovery never feeds an artificial spike into the estimate; during a full outage the gauge holds its last value until that echo arrives.",
+			helpJitterSeconds,
 			baseLabels()),
 		linkUp: gauge("link_up",
-			"1 while probes are getting echoes, 0 after 3 consecutive probes time out (LinkUpMissThreshold). A single lost probe or brief stall does not flap the state.",
+			helpLinkUp,
 			baseLabels()),
 		rto: gauge("link_rto_seconds",
-			"Current adaptive RTO (RFC 6298: SRTT + 4*RTTVAR, doubled on consecutive timeouts). Floor is max(200ms, 2*SRTT), so a link whose SRTT exceeds 1.5s applies a timeout above the 3s cap — the cap bounds the backoff value, not the floor, or those links would be falsely read as loss.",
+			helpRTOEstimate,
 			baseLabels()),
 		srtt: gauge("link_rtt_srtt_seconds",
-			"Smoothed RTT estimate in seconds (RFC 6298 SRTT). A stable latency signal for dashboards and baseline-shift alerts, without window-dependent histogram math. Non-adaptive mode leaves this at 0.",
+			helpSRTTSeconds,
 			baseLabels()),
 		mtuSent: counter("link_mtu_probes_sent_total",
-			"DF-set probes sent by the periodic MTU sweep (-mtu-sweep), counted per ATTEMPT: a size with no echo is retried once before the search steps down, so this is a probe rate, not a rate of distinct sizes tested. Deliberately separate from the main probe counters: they never enter the loss ratio or the sent/rtt/timed_out balance.",
+			helpMTUProbesSent,
 			baseLabels()),
 		mtuLost: counter("link_mtu_probes_lost_total",
-			"DF-set MTU probes with no echo, per attempt like link_mtu_probes_sent_total (a size that fails twice counts twice), so lost/sent stays a per-probe ratio. A probe that never left the host (local UDP write error) is counted here too, unlike the main probes' send_errors counter — interpret rising lost alongside the main ratios before blaming the wire. Rising lost with healthy main probes means fragmentation-requiring traffic is being blackholed (PMTUD failure) — the classic works-small-fails-big signature. Alert on the ratio, not on > 0: a single retried loss on a 1%-loss path moves this counter.",
+			helpMTUProbesLost,
 			baseLabels()),
 		pathMTU: gauge("link_path_mtu_bytes",
-			"Largest probe frame (LNKPING header + payload, excluding IP/UDP overhead) that round-trips with DF set; 0 until the first successful sweep. A full-size Ethernet path reads 1424, or 1432 with -echo-secret (the header grows from 24 to 32 bytes). Stays 0 on paths that block DF-set packets.",
+			helpPathMTUBytes,
 			baseLabels()),
 		internalPanic: counter("link_prober_internal_errors_total",
-			"Prober-internal failures (reason: panic, reader_dead, dial_retry, stop_timeout) — not link conditions. A rising rate means this target's probe numbers are unreliable; check the agent's own logs and socket state.",
+			helpProberInternalErrors,
 			withReason("panic")),
 		internalReaderDead: counter("link_prober_internal_errors_total",
-			"Prober-internal failures (reason: panic, reader_dead, dial_retry, stop_timeout) — not link conditions. A rising rate means this target's probe numbers are unreliable; check the agent's own logs and socket state.",
+			helpProberInternalErrors,
 			withReason("reader_dead")),
 		internalDialRetry: counter("link_prober_internal_errors_total",
-			"Prober-internal failures (reason: panic, reader_dead, dial_retry, stop_timeout) — not link conditions. A rising rate means this target's probe numbers are unreliable; check the agent's own logs and socket state.",
+			helpProberInternalErrors,
 			withReason("dial_retry")),
 		name:     t.Name,
 		addr:     t.Address,

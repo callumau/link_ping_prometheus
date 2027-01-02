@@ -101,22 +101,23 @@ func buildProbeFrame(buf []byte, seq, ts uint64, payload int, mac *probeMACer, c
 // Reset-per-frame avoids allocation; scratch holds Sum's output.
 type probeMACer struct {
 	h       hash.Hash
+	hdr     [PayloadSize]byte
 	scratch [32]byte
 }
 
 // newProbeMACer builds a reusable HMAC-SHA256 state.
 func newProbeMACer(secret string) *probeMACer {
-	return &probeMACer{h: hmac.New(sha256.New, []byte(secret))}
+	m := &probeMACer{h: hmac.New(sha256.New, []byte(secret))}
+	copy(m.hdr[0:8], MagicBytes)
+	return m
 }
 
 // digestHeader truncates the header HMAC (magic+seq+ts) to the v0.7 8-byte tag.
 func (m *probeMACer) digestHeader(seq, ts uint64) [8]byte {
 	m.h.Reset()
-	m.h.Write([]byte(MagicBytes))
-	var tmp [16]byte
-	binary.LittleEndian.PutUint64(tmp[0:8], seq)
-	binary.LittleEndian.PutUint64(tmp[8:16], ts)
-	m.h.Write(tmp[:])
+	binary.LittleEndian.PutUint64(m.hdr[8:16], seq)
+	binary.LittleEndian.PutUint64(m.hdr[16:24], ts)
+	m.h.Write(m.hdr[:])
 	var out [8]byte
 	copy(out[:], m.h.Sum(m.scratch[:0])[:8])
 	return out
