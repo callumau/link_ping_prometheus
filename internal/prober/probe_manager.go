@@ -3,6 +3,7 @@ package prober
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
@@ -20,8 +21,10 @@ type ProbeManagerConfig struct {
 	IdleTTL    time.Duration // default 5*time.Minute
 	MaxTargets int           // default 256
 	Warmup     time.Duration // default 1*time.Second (0 disables)
-	Allow      *Allowlist    // optional CIDR/IP allowlist; nil or empty allows any valid target
+	Allow      *Allowlist    // optional CIDR/IP allowlist; nil allows any valid target, non-nil empty fails closed
 }
+
+const maxNamesPerProbeTarget = 4
 
 type probeKey struct {
 	protocol Protocol
@@ -33,6 +36,7 @@ type probeEntry struct {
 	key         probeKey
 	statusName  string
 	reg         *prometheus.Registry
+	handler     http.Handler
 	firstEcho   chan struct{}
 	lastScraped atomic.Int64
 	inFlight    atomic.Int32
@@ -44,6 +48,7 @@ type probeEntry struct {
 type ProbeManager struct {
 	mgrCtx     context.Context
 	mgrCancel  context.CancelFunc
+	epoch      time.Time
 	baseCfg    Config
 	idleTTL    time.Duration
 	maxTargets int
@@ -70,6 +75,7 @@ func NewProbeManager(ctx context.Context, cfg ProbeManagerConfig) *ProbeManager 
 	m := &ProbeManager{
 		mgrCtx:     mgrCtx,
 		mgrCancel:  mgrCancel,
+		epoch:      time.Now(),
 		baseCfg:    cfg.BaseConfig,
 		idleTTL:    idleTTL,
 		maxTargets: maxTargets,
@@ -80,6 +86,20 @@ func NewProbeManager(ctx context.Context, cfg ProbeManagerConfig) *ProbeManager 
 	}
 	go m.sweepLoop()
 	return m
+}
+
+func (m *ProbeManager) sinceEpoch(now time.Time) int64 {
+	return int64(now.Sub(m.epoch))
+}
+
+func (m *ProbeManager) aliasCountLocked(proto Protocol, target string) int {
+	n := 0
+	for k := range m.entries {
+		if k.protocol == proto && k.address == target {
+			n++
+		}
+	}
+	return n
 }
 
 func (m *ProbeManager) sweepLoop() {
@@ -164,7 +184,7 @@ func (m *ProbeManager) sweepOnce(now time.Time) {
 		if e.inFlight.Load() > 0 {
 			continue
 		}
-		if now.Sub(time.Unix(0, e.lastScraped.Load())) >= m.idleTTL {
+		if m.sinceEpoch(now)-e.lastScraped.Load() >= int64(m.idleTTL) {
 			delete(m.entries, k)
 			e.cancel()
 			swept = append(swept, e)
@@ -176,15 +196,15 @@ func (m *ProbeManager) sweepOnce(now time.Time) {
 	}
 	deadline := time.Now().Add(stragglerStopTimeout)
 	for _, e := range swept {
-		waitForDone(e.done, deadline)
-	}
-	for _, e := range swept {
-		m.mu.Lock()
-		_, replaced := m.entries[e.key]
-		if !replaced {
+		if waitForDone(e.done, deadline) {
 			m.baseCfg.Status.Remove(e.statusName)
+			continue
 		}
-		m.mu.Unlock()
+		slog.Error("Probe loop did not stop in time during idle sweep", "target", e.key.name, "address", e.key.address)
+		go func(entry *probeEntry) {
+			<-entry.done
+			m.baseCfg.Status.Remove(entry.statusName)
+		}(e)
 	}
 }
 
@@ -258,16 +278,6 @@ func (m *ProbeManager) Handler(gzip bool) http.Handler {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		var pinnedDialAddr string
-		if m.allow != nil {
-			var code int
-			var err error
-			pinnedDialAddr, code, err = m.checkAllow(r.Context(), target, proto)
-			if err != nil {
-				http.Error(w, err.Error(), code)
-				return
-			}
-		}
 
 		key := probeKey{protocol: proto, address: target, name: name}
 		m.mu.Lock()
@@ -277,51 +287,96 @@ func (m *ProbeManager) Handler(gzip bool) http.Handler {
 			return
 		}
 		entry, ok := m.entries[key]
-		isNew := false
 		if ok {
-			entry.lastScraped.Store(time.Now().UnixNano())
-		} else {
-			if len(m.entries) >= m.maxTargets {
-				m.mu.Unlock()
-				http.Error(w, "maximum concurrent probe targets reached", http.StatusTooManyRequests)
+			entry.lastScraped.Store(m.sinceEpoch(time.Now()))
+			entry.inFlight.Add(1)
+			m.mu.Unlock()
+			defer entry.inFlight.Add(-1)
+			entry.handler.ServeHTTP(w, r)
+			return
+		}
+		if len(m.entries) >= m.maxTargets {
+			m.mu.Unlock()
+			http.Error(w, "maximum concurrent probe targets reached", http.StatusTooManyRequests)
+			return
+		}
+		if m.aliasCountLocked(proto, target) >= maxNamesPerProbeTarget {
+			m.mu.Unlock()
+			http.Error(w, "too many target name aliases for this address", http.StatusTooManyRequests)
+			return
+		}
+		m.mu.Unlock()
+
+		var pinnedDialAddr string
+		if m.allow != nil {
+			var code int
+			pinnedDialAddr, code, err = m.checkAllow(r.Context(), target, proto)
+			if err != nil {
+				http.Error(w, err.Error(), code)
 				return
 			}
-			statusName := fmt.Sprintf("probe:%s:%s#%d", proto, name, m.nextStatusID.Add(1))
-			reg := prometheus.NewRegistry()
-			tg := Target{Name: name, Address: target, Protocol: proto}
-			if m.allow != nil {
-				tg.dialAddress = pinnedDialAddr
-			}
-			entryMetrics := newIsolatedTargetMetrics(reg, m.baseCfg.Source, tg)
-			entryMetrics.status = m.baseCfg.Status
-			entryMetrics.name = statusName
-			// Never-closed marker: the loop always treats entry exit as restart, so
-			// cleanup drains responses and flushes pending probes into timed_out
-			// before decrementing inflight (keeping the sent/rtt/timed_out balance).
-			entryCtx, entryCancel := context.WithCancel(context.WithValue(m.mgrCtx, runClientDoneKey{}, (<-chan struct{})(make(chan struct{}))))
-			entry = &probeEntry{
-				key:        key,
-				statusName: statusName,
-				reg:        reg,
-				firstEcho:  make(chan struct{}),
-				cancel:     entryCancel,
-				done:       make(chan struct{}),
-			}
-			entry.lastScraped.Store(time.Now().UnixNano())
-			var once sync.Once
-			onFirstEcho := func() { once.Do(func() { close(entry.firstEcho) }) }
-			m.entries[key] = entry
-			go func() {
-				defer close(entry.done)
-				probeTargetWithMetrics(entryCtx, tg, m.baseCfg, entryMetrics, onFirstEcho)
-			}()
-			isNew = true
 		}
+
+		m.mu.Lock()
+		if m.mgrCtx.Err() != nil {
+			m.mu.Unlock()
+			http.Error(w, "probe manager is shutting down", http.StatusServiceUnavailable)
+			return
+		}
+		entry, ok = m.entries[key]
+		if ok {
+			entry.lastScraped.Store(m.sinceEpoch(time.Now()))
+			entry.inFlight.Add(1)
+			m.mu.Unlock()
+			defer entry.inFlight.Add(-1)
+			entry.handler.ServeHTTP(w, r)
+			return
+		}
+		if len(m.entries) >= m.maxTargets {
+			m.mu.Unlock()
+			http.Error(w, "maximum concurrent probe targets reached", http.StatusTooManyRequests)
+			return
+		}
+		if m.aliasCountLocked(proto, target) >= maxNamesPerProbeTarget {
+			m.mu.Unlock()
+			http.Error(w, "too many target name aliases for this address", http.StatusTooManyRequests)
+			return
+		}
+		statusName := fmt.Sprintf("probe:%s:%s#%d", proto, name, m.nextStatusID.Add(1))
+		reg := prometheus.NewRegistry()
+		tg := Target{Name: name, Address: target, Protocol: proto}
+		if m.allow != nil {
+			tg.dialAddress = pinnedDialAddr
+		}
+		entryMetrics := newIsolatedTargetMetrics(reg, m.baseCfg.Source, tg)
+		entryMetrics.status = m.baseCfg.Status
+		entryMetrics.name = statusName
+		// Never-closed marker: the loop always treats entry exit as restart, so
+		// cleanup drains responses and flushes pending probes into timed_out
+		// before decrementing inflight (keeping the sent/rtt/timed_out balance).
+		entryCtx, entryCancel := context.WithCancel(context.WithValue(m.mgrCtx, runClientDoneKey{}, (<-chan struct{})(make(chan struct{}))))
+		entry = &probeEntry{
+			key:        key,
+			statusName: statusName,
+			reg:        reg,
+			handler:    promhttp.HandlerFor(reg, promhttp.HandlerOpts{DisableCompression: !gzip}),
+			firstEcho:  make(chan struct{}),
+			cancel:     entryCancel,
+			done:       make(chan struct{}),
+		}
+		entry.lastScraped.Store(m.sinceEpoch(time.Now()))
+		var once sync.Once
+		onFirstEcho := func() { once.Do(func() { close(entry.firstEcho) }) }
+		m.entries[key] = entry
+		go func() {
+			defer close(entry.done)
+			probeTargetWithMetrics(entryCtx, tg, m.baseCfg, entryMetrics, onFirstEcho)
+		}()
 		entry.inFlight.Add(1)
 		m.mu.Unlock()
 		defer entry.inFlight.Add(-1)
 
-		if isNew && m.warmup > 0 {
+		if m.warmup > 0 {
 			timer := time.NewTimer(m.warmup)
 			select {
 			case <-entry.firstEcho:
@@ -330,13 +385,13 @@ func (m *ProbeManager) Handler(gzip bool) http.Handler {
 			case <-entry.done:
 			}
 			timer.Stop()
-			entry.lastScraped.Store(time.Now().UnixNano())
+			entry.lastScraped.Store(m.sinceEpoch(time.Now()))
 		}
 
 		if m.mgrCtx.Err() != nil {
 			http.Error(w, "probe manager is shutting down", http.StatusServiceUnavailable)
 			return
 		}
-		promhttp.HandlerFor(entry.reg, promhttp.HandlerOpts{DisableCompression: !gzip}).ServeHTTP(w, r)
+		entry.handler.ServeHTTP(w, r)
 	})
 }

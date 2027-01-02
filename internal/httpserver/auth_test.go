@@ -1,6 +1,7 @@
 package httpserver
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -110,5 +111,42 @@ func TestMetricsAuth_RateLimitsFailuresWhileAllowingValid(t *testing.T) {
 	h.ServeHTTP(validRec, validReq)
 	if validRec.Code != http.StatusOK {
 		t.Fatalf("valid auth while throttled status = %d, want 200", validRec.Code)
+	}
+}
+
+func TestMetricsAuth_FloodDoesNotResetThrottledBucket(t *testing.T) {
+	prober.InitMetrics()
+	h := MetricsAuth("prom", "secret", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	fail := func(remote string) int {
+		req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+		req.RemoteAddr = remote
+		req.SetBasicAuth("prom", "wrong")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	const attacker = "198.51.100.10:12345"
+	for i := 0; i < 60; i++ {
+		if code := fail(attacker); code != http.StatusUnauthorized {
+			t.Fatalf("attacker attempt %d status = %d, want 401", i+1, code)
+		}
+	}
+	if code := fail(attacker); code != http.StatusTooManyRequests {
+		t.Fatalf("attacker throttled status = %d, want 429", code)
+	}
+
+	// Flood the auth-failure table with 1024 distinct IPs: it must not clear the
+	// map and reset the already-throttled attacker's bucket.
+	for i := 0; i < 1024; i++ {
+		ip := fmt.Sprintf("10.0.%d.%d:1234", (i>>8)&0xff, i&0xff)
+		if code := fail(ip); code != http.StatusUnauthorized {
+			t.Fatalf("flood IP %s status = %d, want 401", ip, code)
+		}
+	}
+	if code := fail(attacker); code != http.StatusTooManyRequests {
+		t.Fatalf("attacker status after flood = %d, want 429 (bucket was reset)", code)
 	}
 }

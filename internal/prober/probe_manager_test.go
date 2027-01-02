@@ -425,3 +425,80 @@ func TestProbeManagerShutdownBalance(t *testing.T) {
 		t.Fatalf("Close left %d /status entries", len(status.Snapshot()))
 	}
 }
+
+func TestProbeManagerAliasCap(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	addr := wbRealEchoServer(t, ctx, "")
+
+	m, _ := pmNewManager(t, ProbeManagerConfig{})
+	h := m.Handler(false)
+
+	names := []string{"pmalias_0", "pmalias_1", "pmalias_2", "pmalias_3"}
+	for _, name := range names {
+		rec := pmGet(t, h, http.MethodGet, pmQuery(addr, "udp", name))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("alias %q status = %d, want 200 (body=%s)", name, rec.Code, rec.Body.String())
+		}
+	}
+
+	rec := pmGet(t, h, http.MethodGet, pmQuery(addr, "udp", "pmalias_4"))
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("fifth alias status = %d, want 429 (body=%s)", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "too many target name aliases for this address") {
+		t.Fatalf("fifth alias body = %q, want alias-cap message", rec.Body.String())
+	}
+	if got := m.ActiveCount(); got != 4 {
+		t.Fatalf("ActiveCount = %d, want 4", got)
+	}
+	// Re-scraping an admitted alias still works.
+	if rec := pmGet(t, h, http.MethodGet, pmQuery(addr, "udp", names[0])); rec.Code != http.StatusOK {
+		t.Fatalf("re-scrape existing alias status = %d, want 200", rec.Code)
+	}
+}
+
+func TestProbeManagerSweepRemovesOrphanedStatus(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	addr := wbRealEchoServer(t, ctx, "")
+
+	m, status := pmNewManager(t, ProbeManagerConfig{IdleTTL: time.Hour})
+	h := m.Handler(false)
+	query := pmQuery(addr, "udp", "pmorphan_status")
+
+	rec := pmGet(t, h, http.MethodGet, query)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("initial scrape status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	waitForStatusName := func(oldName string) string {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			snap := status.Snapshot()
+			if len(snap) == 1 && snap[0].Name != oldName {
+				return snap[0].Name
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("status entries = %+v, want exactly 1 entry with a name other than %q", snap, oldName)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	oldName := waitForStatusName("")
+
+	for i := 0; i < 10; i++ {
+		sweepDone := make(chan struct{})
+		go func() {
+			defer close(sweepDone)
+			m.sweepOnce(time.Now().Add(2 * time.Hour))
+		}()
+		time.Sleep(5 * time.Millisecond)
+		rec := pmGet(t, h, http.MethodGet, query)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("iteration %d re-scrape status = %d, body=%s", i, rec.Code, rec.Body.String())
+		}
+		<-sweepDone
+		oldName = waitForStatusName(oldName)
+	}
+}

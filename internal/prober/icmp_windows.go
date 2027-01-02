@@ -136,6 +136,7 @@ func platformDialICMP(ctx context.Context, host string) (net.Conn, error) {
 		readWake: make(chan struct{}),
 		writeSem: make(chan struct{}, windowsICMPMaxInFlight),
 	}
+	c.refCount.Store(1)
 	if !isV6 {
 		c.ip4 = binary.LittleEndian.Uint32(ip.To4())
 	} else {
@@ -149,7 +150,18 @@ func platformDialICMP(ctx context.Context, host string) (net.Conn, error) {
 			c.ip6.ScopeID = idx
 		}
 	}
+	closeEv, err := windows.CreateEvent(nil, 1, 0, nil)
+	if err != nil {
+		return nil, fmt.Errorf("CreateEvent: %w", err)
+	}
+	c.closeEv = closeEv
 	return c, nil
+}
+
+func (c *windowsICMPConn) releaseRef() {
+	if c.refCount.Add(-1) == 0 && c.closeEv != 0 {
+		_ = windows.CloseHandle(c.closeEv)
+	}
 }
 
 type windowsICMPConn struct {
@@ -162,6 +174,8 @@ type windowsICMPConn struct {
 
 	stateMu   sync.Mutex
 	closeOnce sync.Once
+	closeEv   windows.Handle
+	refCount  atomic.Int32
 	writeSem  chan struct{}
 
 	readWakeMu sync.Mutex
@@ -190,29 +204,10 @@ func (c *windowsICMPConn) writeTimeoutMs() uint32 {
 	return uint32(ms)
 }
 
-func (c *windowsICMPConn) send(payload []byte, timeoutMs uint32) {
+func (c *windowsICMPConn) send(h uintptr, ev windows.Handle, payload []byte, timeoutMs uint32) {
+	defer c.releaseRef()
 	defer func() { <-c.writeSem }()
-
-	select {
-	case <-c.closed:
-		return
-	default:
-	}
-
-	var h uintptr
-	if !c.isV6 {
-		r1, _, _ := procIcmpCreateFile.Call()
-		if r1 == 0 || windows.Handle(r1) == windows.InvalidHandle {
-			return
-		}
-		h = r1
-	} else {
-		r1, _, _ := procIcmp6CreateFile.Call()
-		if r1 == 0 || windows.Handle(r1) == windows.InvalidHandle {
-			return
-		}
-		h = r1
-	}
+	defer windows.CloseHandle(ev)
 	closeHandle := func() {
 		if h != 0 {
 			_, _, _ = procIcmpCloseHandle.Call(h)
@@ -220,12 +215,6 @@ func (c *windowsICMPConn) send(payload []byte, timeoutMs uint32) {
 		}
 	}
 	defer closeHandle()
-
-	ev, evErr := windows.CreateEvent(nil, 1, 0, nil)
-	if evErr != nil {
-		return
-	}
-	defer windows.CloseHandle(ev)
 
 	var reqPtr uintptr
 	if len(payload) > 0 {
@@ -250,21 +239,29 @@ func (c *windowsICMPConn) send(payload []byte, timeoutMs uint32) {
 		)
 		var n uintptr
 		if r1 == 0 && errors.Is(callErr, windows.ERROR_IO_PENDING) {
-			waitRes, _ := windows.WaitForSingleObject(ev, windows.INFINITE)
-			if waitRes == windows.WAIT_OBJECT_0 {
-				n, _, _ = procIcmpParseReplies.Call(
-					uintptr(unsafe.Pointer(&replyBuf[0])),
-					uintptr(replySize),
-				)
+			waitRes, _ := windows.WaitForMultipleObjects([]windows.Handle{ev, c.closeEv}, false, timeoutMs)
+			if waitRes != windows.WAIT_OBJECT_0 {
+				closeHandle()
+				runtime.KeepAlive(payload)
+				runtime.KeepAlive(replyBuf)
+				return
 			}
+			n, _, _ = procIcmpParseReplies.Call(
+				uintptr(unsafe.Pointer(&replyBuf[0])),
+				uintptr(replySize),
+			)
 		} else if r1 > 0 {
 			n, _, _ = procIcmpParseReplies.Call(
 				uintptr(unsafe.Pointer(&replyBuf[0])),
 				uintptr(replySize),
 			)
 		} else {
+			closeHandle()
+			runtime.KeepAlive(payload)
+			runtime.KeepAlive(replyBuf)
 			return
 		}
+		closeHandle()
 		runtime.KeepAlive(payload)
 		runtime.KeepAlive(replyBuf)
 		runtime.KeepAlive(c)
@@ -275,9 +272,16 @@ func (c *windowsICMPConn) send(payload []byte, timeoutMs uint32) {
 		if reply.Status != 0 || reply.DataSize == 0 {
 			return
 		}
+		basePtr := uintptr(unsafe.Pointer(&replyBuf[0]))
 		off := int(unsafe.Sizeof(icmpEchoReply{}))
+		if dp := reply.Data; dp >= basePtr && dp < basePtr+uintptr(len(replyBuf)) {
+			off = int(dp - basePtr)
+		}
 		size := int(reply.DataSize)
-		if off+size > len(replyBuf) {
+		if off < 0 || off > len(replyBuf) {
+			return
+		}
+		if size > len(replyBuf)-off {
 			size = len(replyBuf) - off
 		}
 		if size <= 0 {
@@ -309,21 +313,33 @@ func (c *windowsICMPConn) send(payload []byte, timeoutMs uint32) {
 	)
 	var n uintptr
 	if r1 == 0 && errors.Is(callErr, windows.ERROR_IO_PENDING) {
-		waitRes, _ := windows.WaitForSingleObject(ev, windows.INFINITE)
-		if waitRes == windows.WAIT_OBJECT_0 {
-			n, _, _ = procIcmp6ParseReplies.Call(
-				uintptr(unsafe.Pointer(&replyBuf[0])),
-				uintptr(replySize),
-			)
+		waitRes, _ := windows.WaitForMultipleObjects([]windows.Handle{ev, c.closeEv}, false, timeoutMs)
+		if waitRes != windows.WAIT_OBJECT_0 {
+			closeHandle()
+			runtime.KeepAlive(payload)
+			runtime.KeepAlive(replyBuf)
+			runtime.KeepAlive(&src)
+			runtime.KeepAlive(&dst)
+			return
 		}
+		n, _, _ = procIcmp6ParseReplies.Call(
+			uintptr(unsafe.Pointer(&replyBuf[0])),
+			uintptr(replySize),
+		)
 	} else if r1 > 0 {
 		n, _, _ = procIcmp6ParseReplies.Call(
 			uintptr(unsafe.Pointer(&replyBuf[0])),
 			uintptr(replySize),
 		)
 	} else {
+		closeHandle()
+		runtime.KeepAlive(payload)
+		runtime.KeepAlive(replyBuf)
+		runtime.KeepAlive(&src)
+		runtime.KeepAlive(&dst)
 		return
 	}
+	closeHandle()
 	runtime.KeepAlive(payload)
 	runtime.KeepAlive(replyBuf)
 	runtime.KeepAlive(&src)
@@ -394,10 +410,42 @@ func (c *windowsICMPConn) Write(b []byte) (int, error) {
 		return 0, net.ErrClosed
 	default:
 	}
+	c.refCount.Add(1)
 	c.stateMu.Unlock()
 
+	var h uintptr
+	if !c.isV6 {
+		r1, _, callErr := procIcmpCreateFile.Call()
+		if r1 == 0 || windows.Handle(r1) == windows.InvalidHandle {
+			c.releaseRef()
+			<-c.writeSem
+			if callErr != nil {
+				return 0, fmt.Errorf("IcmpCreateFile: %w", callErr)
+			}
+			return 0, errors.New("IcmpCreateFile failed")
+		}
+		h = r1
+	} else {
+		r1, _, callErr := procIcmp6CreateFile.Call()
+		if r1 == 0 || windows.Handle(r1) == windows.InvalidHandle {
+			c.releaseRef()
+			<-c.writeSem
+			if callErr != nil {
+				return 0, fmt.Errorf("Icmp6CreateFile: %w", callErr)
+			}
+			return 0, errors.New("Icmp6CreateFile failed")
+		}
+		h = r1
+	}
+	ev, evErr := windows.CreateEvent(nil, 1, 0, nil)
+	if evErr != nil {
+		_, _, _ = procIcmpCloseHandle.Call(h)
+		c.releaseRef()
+		<-c.writeSem
+		return 0, fmt.Errorf("CreateEvent: %w", evErr)
+	}
 	timeoutMs := c.writeTimeoutMs()
-	go c.send(payload, timeoutMs)
+	go c.send(h, ev, payload, timeoutMs)
 	return len(b), nil
 }
 
@@ -448,7 +496,9 @@ func (c *windowsICMPConn) Close() error {
 	c.closeOnce.Do(func() {
 		c.stateMu.Lock()
 		close(c.closed)
+		_ = windows.SetEvent(c.closeEv)
 		c.stateMu.Unlock()
+		c.releaseRef()
 	})
 	return nil
 }

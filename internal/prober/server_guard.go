@@ -181,7 +181,7 @@ type echoDupGuard struct {
 }
 
 func newEchoDupGuard() *echoDupGuard {
-	return &echoDupGuard{seen: make(map[uint64]struct{}, dupRingSize)}
+	return &echoDupGuard{seen: make(map[uint64]struct{}, 1024)}
 }
 
 // record adds a key, FIFO-evicting the oldest once full.

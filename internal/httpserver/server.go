@@ -44,6 +44,11 @@ type rateLimitedLogWriter struct {
 }
 
 func (w *rateLimitedLogWriter) Write(p []byte) (int, error) {
+	msg := strings.TrimSpace(string(p))
+	if !strings.Contains(msg, "TLS handshake error") {
+		w.forward(msg)
+		return len(p), nil
+	}
 	w.mu.Lock()
 	now := time.Now()
 	if !w.last.IsZero() && now.Sub(w.last) < handshakeLogInterval {
@@ -56,12 +61,22 @@ func (w *rateLimitedLogWriter) Write(p []byte) (int, error) {
 	w.last = now
 	w.mu.Unlock()
 
-	msg := strings.TrimSpace(string(p))
 	if n > 0 {
 		msg = fmt.Sprintf("%s (%d similar messages suppressed)", msg, n)
 	}
 	w.forward(msg)
 	return len(p), nil
+}
+
+// withSecurityHeaders adds defensive response headers to a handler.
+func withSecurityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if r.URL.Path == "/status" {
+			w.Header().Set("Cache-Control", "no-store")
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // limitListener caps concurrent connections; release is tied to Close.
@@ -224,20 +239,20 @@ func Start(cfg Config) (*http.Server, <-chan struct{}, error) {
 	}
 	warnUnauthenticatedMetricsBind(metricsLn.Addr(), cfg.User)
 	mx := http.NewServeMux()
-	mx.Handle("/metrics", MetricsAuth(cfg.User, cfg.Pass, metricsHandler(cfg.Gzip)))
+	mx.Handle("/metrics", withSecurityHeaders(MetricsAuth(cfg.User, cfg.Pass, metricsHandler(cfg.Gzip))))
 	healthzHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writePlainText(w, http.StatusOK, "ok\n")
 	})
 	// /healthz and /readyz are deliberately unauthenticated (probes must reach them
 	// without credentials, and they expose no data). Liveness is running;
 	// readiness means actually probing.
-	mx.Handle("/healthz", healthzHandler)
-	mx.Handle("/readyz", readinessHandler(cfg.Mode, cfg.Status))
+	mx.Handle("/healthz", withSecurityHeaders(healthzHandler))
+	mx.Handle("/readyz", withSecurityHeaders(readinessHandler(cfg.Mode, cfg.Status)))
 	// /status is gated and capped like /metrics: the snapshot copies and sorts the
 	// registry, and the process snapshot does a STW ReadMemStats.
-	mx.Handle("/status", MetricsAuth(cfg.User, cfg.Pass, limitConcurrent(maxConcurrentScrapes, cfg.Status.Handler())))
+	mx.Handle("/status", withSecurityHeaders(MetricsAuth(cfg.User, cfg.Pass, limitConcurrent(maxConcurrentScrapes, cfg.Status.Handler()))))
 	if cfg.ProbeHandler != nil {
-		mx.Handle("/probe", MetricsAuth(cfg.User, cfg.Pass, limitConcurrent(maxConcurrentProbes, cfg.ProbeHandler)))
+		mx.Handle("/probe", withSecurityHeaders(MetricsAuth(cfg.User, cfg.Pass, limitConcurrent(maxConcurrentProbes, cfg.ProbeHandler))))
 	}
 	metricsSrv := &http.Server{
 		Handler: mx,

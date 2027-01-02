@@ -439,6 +439,9 @@ func (s *udpServer) serve() error {
 // charge → handle) is deliberate: spoofed junk costs no crypto, spends no legit
 // client's budget and allocates no series. A recovered panic returns an error.
 func ServePacketConn(ctx context.Context, pc net.PacketConn, source string, allowed *Allowlist, echoSecret string, echoSecretOld ...string) (retErr error) {
+	if allowed.Len() == 0 {
+		return errors.New("server requires a non-empty client allowlist (-allow); fail-closed")
+	}
 	defer func() {
 		if r := recover(); r != nil {
 			retErr = fmt.Errorf("echo server panic: %v", r)

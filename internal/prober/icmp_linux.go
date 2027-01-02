@@ -107,7 +107,7 @@ func platformDialICMP(ctx context.Context, host string) (net.Conn, error) {
 		raw:     raw,
 		id:      nextICMPID(),
 		remote:  &net.IPAddr{IP: ip, Zone: chosen.Zone},
-		readBuf: make([]byte, MaxDatagramSize+64),
+		readBuf: make([]byte, MaxDatagramSize+128),
 	}, nil
 }
 
@@ -127,8 +127,8 @@ type linuxICMPConn struct {
 func (c *linuxICMPConn) Read(b []byte) (int, error) {
 	c.readMu.Lock()
 	defer c.readMu.Unlock()
-	if len(c.readBuf) < MaxDatagramSize+64 {
-		c.readBuf = make([]byte, MaxDatagramSize+64)
+	if len(c.readBuf) < MaxDatagramSize+128 {
+		c.readBuf = make([]byte, MaxDatagramSize+128)
 	}
 	for {
 		n, err := c.f.Read(c.readBuf)

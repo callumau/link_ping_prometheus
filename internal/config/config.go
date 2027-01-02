@@ -389,6 +389,11 @@ func CheckStartupFlags() (StartupFlags, error) {
 			if sf.MetricsUser == "" || sf.MetricsCert == "" {
 				return StartupFlags{}, errors.New("-probe-allow-remote requires metrics Basic auth (-metrics-user/-metrics-pass) and TLS (-metrics-tls-cert/-metrics-tls-key)")
 			}
+			if sf.ProbeAllow == nil {
+				return StartupFlags{}, errors.New("-probe-allow-remote requires -probe-allow (destination IP/CIDR allowlist) to prevent arbitrary network probing from remote callers")
+			}
+		} else if sf.ProbeAllow == nil {
+			slog.Info("/probe endpoint has no -probe-allow destination filter; consider setting -probe-allow on shared or multi-user hosts")
 		}
 	}
 	return sf, nil

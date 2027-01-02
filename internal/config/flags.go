@@ -89,7 +89,7 @@ func Register(fs *flag.FlagSet) *Flags {
 		ProbeIdleTTL:         fs.Duration("probe-idle-ttl", 5*time.Minute, "How long an on-demand /probe target keeps probing after its last scrape before stopping"),
 		ProbeMaxTargets:      fs.Int("probe-max-targets", 256, "Maximum concurrent on-demand /probe targets"),
 		ProbeAllow:           fs.String("probe-allow", "", "Optional comma-separated IP/CIDR allowlist restricting destinations /probe may target"),
-		ProbeAllowRemote:     fs.Bool("probe-allow-remote", false, "Allow /probe when -metrics is bound to a non-loopback address (requires -metrics-user/-metrics-pass and TLS)"),
+		ProbeAllowRemote:     fs.Bool("probe-allow-remote", false, "Allow /probe when -metrics is bound to a non-loopback address (requires -metrics-user/-metrics-pass, TLS, and -probe-allow)"),
 		ProbeWarmup:          fs.Duration("probe-warmup", 1*time.Second, "Max time the first /probe scrape of a new target waits for an initial echo before responding (0 disables)"),
 	}
 }

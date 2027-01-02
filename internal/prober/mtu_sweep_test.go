@@ -47,7 +47,7 @@ func TestMTUSweep_CancelledProbeIsNotLost(t *testing.T) {
 	state := &probeLoopState{}
 	cfg := Config{BaseTimeout: time.Second}
 
-	largest, ok := sweepOnce(ctx, conn, cfg, m, state)
+	largest, ok := sweepOnce(ctx, conn, cfg, m, state, make([]byte, MaxDatagramSize))
 	if ok {
 		t.Fatalf("a cancelled sweep must not report success, got largest=%d", largest)
 	}
@@ -113,7 +113,7 @@ func TestMTUSweep_CancelledSendIsNotLost(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		sweepOnce(ctx, conn, cfg, m, state)
+		sweepOnce(ctx, conn, cfg, m, state, make([]byte, MaxDatagramSize))
 	}()
 	select {
 	case <-conn.written:
@@ -183,7 +183,7 @@ func TestMTUSweep_CancelOnFinalStepDoesNotPublishPartialMTU(t *testing.T) {
 	conn := &cancelOnFinalStepConn{cancel: cancel, header: PayloadSize}
 	cfg := Config{BaseTimeout: 5 * time.Millisecond}
 
-	largest, ok := sweepOnce(ctx, conn, cfg, m, &probeLoopState{})
+	largest, ok := sweepOnce(ctx, conn, cfg, m, &probeLoopState{}, make([]byte, MaxDatagramSize))
 	if ok || largest != -1 {
 		t.Fatalf("cancelled final-step sweep returned (%d, %v), want (-1, false)", largest, ok)
 	}
@@ -201,7 +201,7 @@ func TestMTUSweep_SeqDisjointFromMainLoop(t *testing.T) {
 	conn := &cancelOnFinalStepConn{cancel: cancel, header: PayloadSize}
 	cfg := Config{BaseTimeout: 5 * time.Millisecond}
 
-	sweepOnce(ctx, conn, cfg, m, &probeLoopState{})
+	sweepOnce(ctx, conn, cfg, m, &probeLoopState{}, make([]byte, MaxDatagramSize))
 	if len(conn.seqs) == 0 {
 		t.Fatal("expected at least one probe written")
 	}

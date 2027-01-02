@@ -44,7 +44,9 @@ func MetricsAuth(user, pass string, next http.Handler) http.Handler {
 		// Hash before comparing: ConstantTimeCompare returns early on a length
 		// mismatch, which would leak credential length.
 		uh, ph := sha256.Sum256([]byte(u)), sha256.Sum256([]byte(p))
-		if !ok || subtle.ConstantTimeCompare(uh[:], uhRef[:]) != 1 || subtle.ConstantTimeCompare(ph[:], phRef[:]) != 1 {
+		userOK := subtle.ConstantTimeCompare(uh[:], uhRef[:])
+		passOK := subtle.ConstantTimeCompare(ph[:], phRef[:])
+		if !ok || (userOK&passOK) != 1 {
 			prober.MetricsAuthFailures.Inc()
 			now := time.Now()
 			elapsed := int64(now.Sub(epoch))
@@ -59,7 +61,36 @@ func MetricsAuth(user, pass string, next http.Handler) http.Handler {
 			failMu.Lock()
 			b, exists := failMap[host]
 			if !exists && len(failMap) >= authFailTableCap {
-				clear(failMap)
+				for ip, fb := range failMap {
+					if now.Sub(fb.windowStart) >= authFailWindow {
+						delete(failMap, ip)
+					}
+				}
+			}
+			if !exists && len(failMap) >= authFailTableCap {
+				var (
+					victim      string
+					victimStart time.Time
+					found       bool
+				)
+				for ip, fb := range failMap {
+					if fb.count > authFailBurstMax {
+						continue
+					}
+					if !found || fb.windowStart.Before(victimStart) {
+						victim, victimStart, found = ip, fb.windowStart, true
+					}
+				}
+				if !found {
+					for ip, fb := range failMap {
+						if !found || fb.windowStart.Before(victimStart) {
+							victim, victimStart, found = ip, fb.windowStart, true
+						}
+					}
+				}
+				if found {
+					delete(failMap, victim)
+				}
 			}
 			if !exists || now.Sub(b.windowStart) >= authFailWindow {
 				b = failBucket{windowStart: now, count: 1}

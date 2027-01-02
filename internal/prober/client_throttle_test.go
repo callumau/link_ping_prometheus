@@ -228,8 +228,12 @@ func TestResponseBufferCapacity(t *testing.T) {
 		t.Fatalf("static 500ms/1s capacity = %d, want 100", got)
 	}
 	// Adaptive always pins to the send-site window cap, however tight
-	// the static pair looks.
+	// the static pair looks (including pairs where DefaultMaxRTO/BaseInterval
+	// would otherwise fall below maxPendingWindow).
 	if got := responseBufferCapacity(Config{BaseInterval: 2 * time.Millisecond, BaseTimeout: 200 * time.Millisecond, Adaptive: true}); got != maxPendingWindow {
-		t.Fatalf("adaptive capacity = %d, want %d", got, maxPendingWindow)
+		t.Fatalf("adaptive 2ms/200ms capacity = %d, want %d", got, maxPendingWindow)
+	}
+	if got := responseBufferCapacity(Config{BaseInterval: 10 * time.Millisecond, BaseTimeout: 200 * time.Millisecond, Adaptive: true}); got != maxPendingWindow {
+		t.Fatalf("adaptive 10ms/200ms capacity = %d, want %d", got, maxPendingWindow)
 	}
 }

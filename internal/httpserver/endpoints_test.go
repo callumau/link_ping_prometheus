@@ -802,3 +802,79 @@ func TestLimitListenerShutdownDoesNotDeadlockWhenSaturated(t *testing.T) {
 		t.Fatal("Serve did not return after Shutdown")
 	}
 }
+
+func TestRateLimitedLogWriterForwardsNonHandshakeErrors(t *testing.T) {
+	orig := handshakeLogInterval
+	handshakeLogInterval = time.Hour
+	defer func() { handshakeLogInterval = orig }()
+
+	var mu sync.Mutex
+	var got []string
+	w := &rateLimitedLogWriter{forward: func(msg string) {
+		mu.Lock()
+		got = append(got, msg)
+		mu.Unlock()
+	}}
+	for _, msg := range []string{
+		"TLS handshake error from 192.0.2.1: broken",
+		"http: panic serving 127.0.0.1:1234: boom",
+		"TLS handshake error from 192.0.2.2: broken",
+	} {
+		if _, err := w.Write([]byte(msg)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.last = time.Time{} // force the TLS handshake window open
+	if _, err := w.Write([]byte("TLS handshake error from 192.0.2.3: broken")); err != nil {
+		t.Fatal(err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 3 {
+		t.Fatalf("forwarded %d messages, want 3: %v", len(got), got)
+	}
+	if !strings.Contains(got[1], "panic serving") {
+		t.Fatalf("non-handshake error was not forwarded intact: %q", got[1])
+	}
+	if strings.Contains(got[1], "suppressed") {
+		t.Fatalf("non-handshake error was marked suppressed: %q", got[1])
+	}
+	if !strings.Contains(got[2], "1 similar messages suppressed") {
+		t.Fatalf("handshake suppression count = %q, want exactly 1 suppressed handshake", got[2])
+	}
+}
+
+func TestSecurityHeaders(t *testing.T) {
+	prober.InitMetrics()
+	reg := prober.NewStatusRegistry()
+	reg.Update(prober.TargetStatus{Name: "t", Address: "127.0.0.1:4000"})
+	probe := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	srv, done, err := Start(Config{Addr: "127.0.0.1:0", Status: reg, Mode: "server", ProbeHandler: probe})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = srv.Close()
+		<-done
+	})
+
+	for _, path := range []string{"/metrics", "/status", "/probe?target=127.0.0.1", "/healthz", "/readyz"} {
+		rec := httptest.NewRecorder()
+		srv.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusOK {
+			t.Errorf("GET %s status = %d, want 200", path, rec.Code)
+		}
+		if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+			t.Errorf("GET %s X-Content-Type-Options = %q, want nosniff", path, got)
+		}
+	}
+
+	rec := httptest.NewRecorder()
+	srv.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/status", nil))
+	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+		t.Errorf("/status Cache-Control = %q, want no-store", got)
+	}
+}

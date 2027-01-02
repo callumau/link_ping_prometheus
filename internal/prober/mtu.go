@@ -28,6 +28,7 @@ func runMTUSweep(ctx context.Context, t Target, cfg Config, m targetMetrics, sta
 	headerSize := probeHeaderSize(cfg.EchoSecret)
 	var warnedDF bool
 	var warnedDSCP bool
+	buf := make([]byte, MaxDatagramSize)
 	// connMu lets the cancellation watcher close the socket from its goroutine.
 	var (
 		connMu sync.Mutex
@@ -107,7 +108,7 @@ func runMTUSweep(ctx context.Context, t Target, cfg Config, m targetMetrics, sta
 			connMu.Unlock()
 			conn = c
 		}
-		largest, ok := sweepOnce(ctx, conn, cfg, m, state)
+		largest, ok := sweepOnce(ctx, conn, cfg, m, state, buf)
 		if ok {
 			// Header + payload; add IP/UDP overhead elsewhere for interface MTUs.
 			frame := int64(headerSize + largest)
@@ -211,10 +212,9 @@ const mtuReadArm = 500 * time.Millisecond
 // sweepOnce binary-searches [0, MaxPayloadBytes] for the largest echoing payload.
 // A failed size is retried once, or one drop on a lossy path would converge below
 // the real MTU and flap the gauge.
-func sweepOnce(ctx context.Context, conn net.Conn, cfg Config, m targetMetrics, state *probeLoopState) (int, bool) {
+func sweepOnce(ctx context.Context, conn net.Conn, cfg Config, m targetMetrics, state *probeLoopState, buf []byte) (int, bool) {
 	deadline := mtuDeadline(cfg, state)
 	headerSize := probeHeaderSize(cfg.EchoSecret)
-	buf := make([]byte, MaxDatagramSize)
 	// Upper half of uint64: sweep sequences never collide with the main loop's.
 	const mtuSeqBase uint64 = 1 << 63
 	seq := mtuSeqBase

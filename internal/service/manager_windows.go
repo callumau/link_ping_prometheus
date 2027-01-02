@@ -156,6 +156,29 @@ func withService(name string, fn func(*mgr.Service) error) error {
 func platformUninstallService() error {
 	spec := serviceSpec()
 	if err := withService(spec.Name, func(s *mgr.Service) error {
+		status, err := s.Query()
+		if err != nil {
+			return fmt.Errorf("query service status: %w", err)
+		}
+		if status.State != svc.Stopped {
+			if status.State != svc.StopPending {
+				status, err = s.Control(svc.Stop)
+				if err != nil {
+					return fmt.Errorf("send stop control: %w", err)
+				}
+			}
+			deadline := time.Now().Add(svcStopDeadline)
+			for status.State != svc.Stopped {
+				if time.Now().After(deadline) {
+					return fmt.Errorf("service did not reach STOPPED within %v (STOP_PENDING may be stuck)", svcStopDeadline)
+				}
+				time.Sleep(500 * time.Millisecond)
+				status, err = s.Query()
+				if err != nil {
+					return fmt.Errorf("poll service status: %w", err)
+				}
+			}
+		}
 		return s.Delete()
 	}); err != nil {
 		return fmt.Errorf("service %q uninstall: %w", spec.Name, err)
